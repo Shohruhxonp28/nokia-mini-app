@@ -29,6 +29,9 @@ const ADMINS = new Set((env.ADMIN_IDS || '').split(/[\s,;]+/).filter(Boolean).ma
 const PUBLIC_DIR = path.join(root, 'public');
 
 let api = null, bot = null, ready = false;
+// What /health reports (never secrets): why the bot is not running, and whether Telegram reaches us.
+const status = { bot: 'starting', error: null, updates: 0, lastUpdate: null, webhook: null, startedAt: new Date().toISOString() };
+const clean = (m) => String(m || '').replace(/postgres(ql)?:\/\/\S+/gi, '<url>').replace(/bot\d+:[\w-]+/g, 'bot<token>').slice(0, 300);
 const files = new FileCache();
 const hookPath = TOKEN ? '/tg/' + crypto.createHash('sha256').update(TOKEN).digest('hex').slice(0, 32) : null;
 const hookSecret = TOKEN ? crypto.createHash('sha256').update('secret:' + TOKEN).digest('hex').slice(0, 48) : null;
@@ -135,11 +138,20 @@ const server = http.createServer(async (req, res) => {
   let pathname;
   try { pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch (e) { res.writeHead(400).end(); return; }
   try {
-    if (pathname === '/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok'); return; }
+    if (pathname === '/health') {
+      if (api && ready && new URL(req.url, 'http://x').searchParams.has('tg')) {
+        const w = await api.getWebhookInfo().catch(e => ({ error: clean(e.message) }));
+        status.webhook = { set: !!w.url, pointsHere: !!(w.url && w.url === PUBLIC_URL + hookPath), pending: w.pending_update_count,
+          lastError: w.last_error_message || null, lastErrorAt: w.last_error_date ? new Date(w.last_error_date * 1000).toISOString() : null, error: w.error };
+      }
+      return sendJson(res, 200, { ok: true, ...status, bot_username: bot && bot.me ? '@' + bot.me.username : null,
+        config: { BOT_TOKEN: !!TOKEN, DATABASE_URL: !!DB_URL, ADMIN_IDS: ADMINS.size, PUBLIC_URL: PUBLIC_URL || null } });
+    }
     if (hookPath && pathname === hookPath && req.method === 'POST') {
       if (req.headers['x-telegram-bot-api-secret-token'] !== hookSecret) { res.writeHead(403).end(); return; }
       const update = JSON.parse(await readBody(req));
       res.writeHead(200).end('ok'); // answer Telegram at once; handle the update after
+      status.updates++; status.lastUpdate = new Date().toISOString();
       if (bot) bot.handleUpdate(update);
       return;
     }
@@ -156,11 +168,29 @@ const server = http.createServer(async (req, res) => {
 async function start() {
   server.listen(PORT, () => console.log(`HTTP: port ${PORT}`));
   if (!TOKEN || !DB_URL) {
-    console.warn('BOT_TOKEN yoki DATABASE_URL berilmagan: faqat sayt ishlaydi (bot, majburiy obuna va bot orqali qo\'shilgan o\'yinlarsiz).');
+    status.bot = 'off';
+    status.error = (!TOKEN ? 'BOT_TOKEN ' : '') + (!DB_URL ? 'DATABASE_URL ' : '') + 'berilmagan';
+    console.warn(status.error + ': faqat sayt ishlaydi (bot, majburiy obuna va bot orqali qo\'shilgan o\'yinlarsiz).');
     return;
   }
   if (!ADMINS.size) console.warn('ADMIN_IDS berilmagan: admin panel hech kimga ochilmaydi. Botga /id yuborib ID ingizni bilib oling.');
-  await db.connect(DB_URL);
+  // a wrong token or an unreachable database must not kill the site: report it and keep retrying
+  for (let attempt = 1; ; attempt++) {
+    try { await startBot(); return; }
+    catch (e) {
+      status.bot = 'error';
+      status.error = clean(e.description ? `Telegram: ${e.description}` : e.message);
+      console.error(`Bot ishga tushmadi (${attempt}-urinish): ${status.error}`);
+      await sleep(Math.min(60000, 5000 * attempt));
+    }
+  }
+}
+
+async function startBot() {
+  if (!db.connected()) {
+    try { await db.connect(DB_URL); }
+    catch (e) { db.reset(); throw new Error('Bazaga ulanib bo\'lmadi: ' + e.message); }
+  }
   api = createApi(TOKEN, env.TELEGRAM_API || undefined);
   const webAppUrl = (PUBLIC_URL || `http://localhost:${PORT}`) + '/';
   bot = createBot({ api, admins: ADMINS, webAppUrl });
@@ -169,11 +199,14 @@ async function start() {
   console.log(`Bot: @${me.username}, adminlar: ${[...ADMINS].join(', ') || '—'}`);
   if (PUBLIC_URL) {
     await api.setWebhook({ url: PUBLIC_URL + hookPath, secret_token: hookSecret, allowed_updates: ['message', 'callback_query', 'my_chat_member'], max_connections: 20 });
-    console.log('Webhook o\'rnatildi');
+    status.bot = 'webhook';
+    console.log('Webhook o\'rnatildi: ' + PUBLIC_URL);
     keepAwake();
   } else {
+    status.bot = 'polling';
     poll();
   }
+  status.error = null;
   bot.resumeBroadcasts().catch(e => console.error('resume broadcasts:', e.message));
 }
 
@@ -184,7 +217,7 @@ async function poll() {
   for (;;) {
     try {
       const ups = await api.getUpdates({ offset, timeout: 30, allowed_updates: ['message', 'callback_query', 'my_chat_member'] }, 1);
-      for (const u of ups) { offset = u.update_id + 1; bot.handleUpdate(u); }
+      for (const u of ups) { offset = u.update_id + 1; status.updates++; status.lastUpdate = new Date().toISOString(); bot.handleUpdate(u); }
     } catch (e) {
       console.warn('polling:', e.message);
       await sleep(3000);

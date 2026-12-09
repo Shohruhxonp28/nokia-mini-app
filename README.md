@@ -61,7 +61,7 @@ Talablar: Node.js 20.12+, JDK 11+ (`javac`, `jar`). JDK faqat runtime kutubxonas
 Avval runtime (`rt.jar`), demo o'yin va o'yinlar ro'yxatini yig'ing:
 
 ```bash
-npm run build
+npm run build:all
 ```
 
 So'ng serverni ishga tushiring:
@@ -101,6 +101,7 @@ npm start
 
    `PUBLIC_URL` shart emas: Render `RENDER_EXTERNAL_URL` ni o'zi beradi va server webhook'ni o'zi o'rnatadi.
    Bepul tarifda server 15 daqiqa so'rovsiz qolsa uxlaydi. Shuning uchun u o'ziga har 10 daqiqada so'rov yuboradi. Buni o'chirish uchun `KEEP_AWAKE=0` qo'ying.
+   Tekshirish: `https://<servis>.onrender.com/health?tg` ochilsa, `"bot": "webhook"` va `"error": null` bo'lishi kerak. Aks holda `error` da sababi yoziladi (token noto'g'ri, bazaga ulanib bo'lmadi va h.k.), `webhook.lastError` da esa Telegram serverga yetib bora olmagani sababi.
 4. **Mini App.** BotFather'da *Bot Settings → Configure Mini App* (yoki `/newapp`) ga servis manzilini kiriting, masalan `https://nokia-mini-app.onrender.com/`. Bot menyu tugmasini o'zi o'rnatadi.
 
 `public/` papkasini statik hostingga (GitHub Pages, `.github/workflows/pages.yml`) ham qo'yish mumkin. Lekin u holda bot, majburiy obuna va bot orqali qo'shilgan o'yinlar bo'lmaydi, faqat `public/games/` dagi o'yinlar ko'rinadi.

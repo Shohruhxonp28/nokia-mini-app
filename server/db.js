@@ -6,6 +6,9 @@ pg.types.setTypeParser(20, (v) => Number(v));
 
 let pool = null;
 
+export const connected = () => !!pool;
+export function reset() { if (pool) pool.end().catch(() => {}); pool = null; }
+
 export async function connect(url) {
   const local = /@(localhost|127\.0\.0\.1)[:/]/.test(url);
   // sslmode in the URL (Neon: sslmode=require) decides TLS; a remote URL without it still gets TLS.
