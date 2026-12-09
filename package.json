@@ -1,0 +1,12 @@
+{
+  "name": "nokia-mini-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bash tools/build-rt.sh && bash tools/build-demo.sh",
+    "serve": "node tools/serve.js",
+    "test": "bash tools/build-rt.sh && rm -rf tests/java/out && mkdir -p tests/java/out && javac -source 1.8 -target 1.8 -bootclasspath build/rt -XDstringConcat=inline -nowarn -Xlint:-options -d tests/java/out tests/java/VMTest.java && node tools/test-vm.js",
+    "test:midlet": "bash tests/midlet/build.sh",
+    "bot": "node bot/bot.js"
+  }
+}
