@@ -95,12 +95,28 @@ const savePrefs = () => { try { localStorage.setItem('j2me-prefs', JSON.stringif
 const prefOf = (g) => prefs[g.id] || (prefs[g.id] = {});
 const sizeOf = (g) => { const p = prefs[g.id]; return p && p.w ? [p.w, p.h] : [g.width, g.height]; };
 
+// The server (server/index.js) lists the games added through the bot plus the files in public/games/;
+// on plain static hosting only public/games/catalog.json exists.
 async function loadCatalog() {
+  try {
+    const r = await fetch('api/catalog', { cache: 'no-cache' });
+    if (r.ok && /json/.test(r.headers.get('content-type') || '')) {
+      const j = await r.json();
+      if (Array.isArray(j.games)) { catalog = j.games; return; }
+    }
+  } catch (e) { /* no server: fall back to the static list */ }
   const r = await fetch('games/catalog.json', { cache: 'no-cache' });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const j = await r.json();
-  catalog = Array.isArray(j.games) ? j.games : [];
+  catalog = (Array.isArray(j.games) ? j.games : []).map(g => ({ ...g,
+    url: `games/${encodeURIComponent(g.file)}?v=${encodeURIComponent(g.v || '')}`,
+    jadUrl: g.jad ? `games/${encodeURIComponent(g.jad)}` : null,
+    icon: g.icon ? `games/${g.icon}` : null }));
 }
+
+// Telegram sign-in data, sent with requests the server only answers for Telegram users.
+const initData = () => (tg && tg.initData) || '';
+const authHeaders = () => (initData() ? { 'X-Telegram-Init-Data': initData() } : {});
 
 function renderLibrary() {
   const box = $('#games');
@@ -117,7 +133,7 @@ function renderLibrary() {
     card.tabIndex = 0;
     const icon = document.createElement('div');
     icon.className = 'icon';
-    if (g.icon) icon.style.backgroundImage = `url("games/${encodeURI(g.icon)}")`; else icon.textContent = '🎮';
+    if (g.icon) icon.style.backgroundImage = `url("${encodeURI(g.icon)}")`; else icon.textContent = '🎮';
     const name = document.createElement('div');
     name.className = 'name';
     name.textContent = g.name;
@@ -183,9 +199,16 @@ function sizeMenu(g, restart) {
 async function fetchGame(g) {
   const key = g.id + '@' + g.v;
   if (jarCache.has(key)) return jarCache.get(key);
-  const url = `games/${encodeURIComponent(g.file)}?v=${encodeURIComponent(g.v || '')}`;
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`O'yin fayli yuklanmadi (HTTP ${r.status})`);
+  const r = await fetch(g.url, { headers: authHeaders() });
+  if (!r.ok) {
+    let j = null;
+    try { j = await r.json(); } catch (e) { /* not json */ }
+    const err = new Error((j && j.message) || `O'yin fayli yuklanmadi (HTTP ${r.status})`);
+    // access problems are not emulator errors: show the channel list, or just say where to open the game
+    if (j && j.error === 'subscribe') { const me = await checkAccess(true); showGate(me && me.missing); err.handled = true; }
+    else if (j && j.error === 'telegram') err.access = true;
+    throw err;
+  }
   const total = +r.headers.get('content-length') || g.size || 0;
   let buf;
   if (r.body && total) {
@@ -205,7 +228,7 @@ async function fetchGame(g) {
     buf = u.buffer;
   } else buf = await r.arrayBuffer();
   let jad = null;
-  if (g.jad) { try { const jr = await fetch(`games/${encodeURIComponent(g.jad)}?v=${encodeURIComponent(g.v || '')}`); if (jr.ok) jad = await jr.text(); } catch (e) { /* optional */ } }
+  if (g.jadUrl) { try { const jr = await fetch(g.jadUrl, { headers: authHeaders() }); if (jr.ok) jad = await jr.text(); } catch (e) { /* optional */ } }
   const res = { jar: buf, jad };
   jarCache.clear();
   jarCache.set(key, res);
@@ -216,6 +239,7 @@ async function fetchGame(g) {
 function showView(name) {
   $('#library').hidden = name !== 'library';
   $('#player').hidden = name !== 'player';
+  $('#gate').hidden = name !== 'gate';
   if (tg) tgCall(() => (name === 'player' ? tg.BackButton.show() : tg.BackButton.hide()));
   if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast('6.2')) tgCall(() => (name === 'player' ? tg.enableClosingConfirmation() : tg.disableClosingConfirmation()));
 }
@@ -308,6 +332,8 @@ async function launch(id, midletIndex, temp) {
     await emu.start(info, midletIndex || 0);
     if (!temp) { prefOf(g).last = Date.now(); savePrefs(); }
   } catch (e) {
+    if (e && e.handled) return;
+    if (e && e.access) { exitGame(); toast(e.message, true); return; }
     console.error(e);
     showError(e && e.message ? e.message : String(e));
   } finally {
@@ -433,11 +459,52 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => { if (emu) emu.destroy(); });
 
+// -------------------------------------------------------- mandatory channels
+// Asks the server who the user is and which channels they still have to join.
+async function checkAccess(fresh = false) {
+  try {
+    const r = await fetch('api/me' + (fresh ? '?fresh=1' : ''), { method: 'POST', headers: authHeaders() });
+    if (!r.ok || !/json/.test(r.headers.get('content-type') || '')) return null;
+    return await r.json();
+  } catch (e) { return null; }
+}
+
+function showGate(missing) {
+  const box = $('#gate-list');
+  box.innerHTML = '';
+  for (const c of missing || []) {
+    if (!c.url) continue;
+    const a = document.createElement('a');
+    a.className = 'gate-link';
+    a.href = c.url;
+    a.textContent = '➕ ' + (c.title || 'Kanal');
+    a.addEventListener('click', (e) => { if (tg && /^https:\/\/t\.me\//.test(c.url)) { e.preventDefault(); tgCall(() => tg.openTelegramLink(c.url)); } });
+    box.appendChild(a);
+  }
+  if (emu) { emu.destroy(); emu = null; }
+  closeSheet();
+  showView('gate');
+}
+
+$('#gate-check').addEventListener('click', async () => {
+  const b = $('#gate-check');
+  b.disabled = true;
+  const me = await checkAccess(true);
+  b.disabled = false;
+  if (me && me.missing && me.missing.length) { showGate(me.missing); toast('Hali hamma kanallarga obuna bo\'lmadingiz', true); return; }
+  showView('library');
+  showLibrary();
+});
+
 // ---------------------------------------------------------------------- boot
-showView('library');
 requestPersistence();
 loadRuntime().catch(e => toast('rt.jar yuklanmadi: ' + e.message, true));
-showLibrary();
+(async () => {
+  const me = await checkAccess();
+  if (me && me.missing && me.missing.length) { showGate(me.missing); return; }
+  showView('library');
+  showLibrary();
+})();
 
 // for automated tests: run a .jar that is not in the catalog
 async function launchBytes(jar, jad = null, midletIndex) {

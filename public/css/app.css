@@ -47,6 +47,14 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .empty .spinner { margin: 0 auto; }
 .search input { width: 100%; height: 44px; border-radius: 12px; border: 1px solid #ffffff14; background: var(--panel); color: var(--text); padding: 0 14px; font: inherit; font-size: 16px; }
 .search input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.gate { justify-content: center; padding: calc(var(--safe-top) + 24px) 20px calc(24px + var(--safe-bottom)); overflow-y: auto; }
+.gate-box { max-width: 420px; margin: 0 auto; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.gate-box h2 { margin: 6px 0 0; font-size: 22px; }
+.gate-box p { margin: 0; color: var(--muted); line-height: 1.5; }
+.gate-list { display: flex; flex-direction: column; gap: 10px; width: 100%; margin: 8px 0; }
+.gate-link { display: block; padding: 14px 16px; border-radius: 14px; background: var(--panel); color: var(--text); text-decoration: none; font-weight: 600; text-align: left; border: 1px solid #ffffff12; }
+.gate-link:active { background: #232833; }
+.pill-btn:disabled { opacity: .6; }
 .pill-btn { margin-top: 10px; padding: 10px 18px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 600; }
 .lib-foot { margin-top: auto; text-align: center; color: #5d6673; font-size: 12px; padding-top: 8px; }
 

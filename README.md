@@ -1,8 +1,9 @@
 # J2ME O'yinlar — Telegram Mini App
 
 Eski Nokia telefonlarining Java o'yinlarini (`.jar` / `.jad`) to'g'ridan-to'g'ri Telegram ichida, telefonda o'ynash uchun ilova.
-Emulyator butunlay brauzerda ishlaydi, shuning uchun faqat statik hosting kerak.
-O'yinlarni faqat admin qo'shadi: ular repozitoriydagi `public/games/` papkasida turadi va hamma foydalanuvchiga bir xil ko'rinadi.
+Emulyator butunlay brauzerda ishlaydi. Kichik Node.js server Mini App'ni beradi va Telegram botini yuritadi.
+O'yinlarni faqat admin qo'shadi: `.jar` faylni botga yuboradi, o'yin darhol hammaga ko'rinadi.
+Bot yangi a'zolar haqida xabar beradi, hammaga reklama yuboradi va majburiy kanal obunasini tekshiradi. Ma'lumotlar Postgres'da (Neon) saqlanadi.
 O'yin natijalari (RMS) qurilmada va foydalanuvchining Telegram hisobida (CloudStorage) saqlanadi.
 
 ## Imkoniyatlar
@@ -25,19 +26,24 @@ O'yin natijalari (RMS) qurilmada va foydalanuvchining Telegram hisobida (CloudSt
 - **Klaviatura rejimlari:** to'liq, ixcham, faqat strelkalar (eng katta ekran) va yashirin (faqat ekranga teginish).
 - **Demo o'yin:** "Ilon" ilova bilan birga keladi (`demo/src`, `public/games/ilon.jar`).
 
-## O'yin qo'shish (admin)
+## Admin panel (bot)
 
-O'yinlar ro'yxati `public/games/` papkasidagi `.jar` fayllardan har deploy'da avtomatik tuziladi (`tools/build-catalog.js` → `public/games/catalog.json`). Repozitoriyga yozish huquqi faqat sizda bo'lgani uchun, o'yinni faqat siz qo'sha olasiz.
+`ADMIN_IDS` da ko'rsatilgan foydalanuvchi botda `/admin` yoki `/start` bosganda pastda admin menyusi chiqadi:
 
-Telefondan qo'shish:
-1. GitHub'da repozitoriyni oching → `public` → `games` papkasi.
-2. **Add file → Upload files** ni bosing va `.jar` faylni tanlang. `.jad` fayl bo'lsa, uni ham shu nom bilan qo'shing (masalan `snake.jar` va `snake.jad`).
-3. **Commit changes** ni bosing.
-4. Hosting saytni o'zi qayta yig'adi. 1–3 daqiqadan so'ng o'yin ilovada paydo bo'ladi.
+| Tugma | Vazifasi |
+| --- | --- |
+| 🎮 O'yinlar | `.jar` faylni shu chatga yuborsangiz (yoki forward qilsangiz), o'yin qo'shiladi. Izohga nom yozsangiz, o'sha nom qo'yiladi. `.jad` bo'lsa, uni ham yuboring. Ro'yxatda har bir o'yinning nomini, standart ekran o'lchamini o'zgartirish, yashirish va o'chirish mumkin. Fayl 20 MB dan oshmasin (Telegram bot cheklovi). |
+| 📢 Reklama | Istalgan xabar (matn, rasm, video, GIF, fayl) → ko'rinishini tekshirish → istasangiz havola tugmasi qo'shish → «Hammaga yuborish». Yuborish vaqtida jarayon ko'rinib turadi va uni to'xtatish mumkin. Botni bloklaganlar avtomatik belgilanadi. Server qayta ishga tushsa, yuborish davom etadi. |
+| 📊 Statistika | Jami a'zolar, faollar, botni bloklaganlar, bugun va 7 kunda qo'shilganlar, eng ko'p o'ynalgan o'yinlar. |
+| 📌 Majburiy kanallar | Botni kanalga **admin** qiling, so'ng «Kanal qo'shish» → kanaldan postni forward qiling yoki `@username` yozing. Obuna bo'lmagan foydalanuvchi botda ham, Mini App'da ham avval kanallar ro'yxatini ko'radi. Yopiq kanal uchun botga «Foydalanuvchi qo'shish» huquqini bering. |
+| ⚙️ Sozlamalar | Yangi a'zo haqida xabarni yoqish/o'chirish, `/start` salomlashish matni. |
 
-O'yinni olib tashlash uchun uning `.jar` faylini GitHub'da o'chiring (fayl → **⋯ → Delete file**).
+Har bir yangi a'zo kelganda adminlarga ismi, username'i, ID'si va jami a'zolar soni yuboriladi.
+`/id` — o'z Telegram ID'ingizni bilish, `/cancel` — boshlangan amalni bekor qilish.
 
-Ixtiyoriy sozlamalar uchun `public/games/config.json` faylini yarating. Unda o'yin nomi, standart ekran o'lchami, tartibi va yashirish sozlanadi:
+O'yin fayllarining o'zi Telegram serverlarida saqlanadi. Bazada faqat ularning `file_id`'si bor. Fayllarni faqat Telegram ichida ochilgan va kanallarga obuna bo'lgan foydalanuvchi yuklab oladi. Buning uchun Telegram `initData` imzosi tekshiriladi.
+
+Repozitoriydagi `public/games/` papkasiga qo'yilgan o'yinlar ham ro'yxatda turadi (masalan "Ilon" demo). Ularning sozlamalari `public/games/config.json` da:
 
 ```json
 {
@@ -46,13 +52,11 @@ Ixtiyoriy sozlamalar uchun `public/games/config.json` faylini yarating. Unda o'y
 }
 ```
 
-Hosting'dagi **Build Command** `node tools/build-catalog.js` bo'lishi kerak (Render Static Site: *Settings → Build Command*), **Publish Directory** esa `public`. GitHub Pages workflow bu buyruqni o'zi bajaradi.
-
 Faqat tarqatish huquqi bor o'yinlarni qo'shing: eski o'yinlarning ko'pchiligi hali ham mualliflik huquqi bilan himoyalangan.
 
 ## Ishga tushirish (lokal)
 
-Talablar: Node.js 18+, JDK 11+ (`javac`, `jar`). JDK faqat runtime kutubxonasini yig'ish uchun kerak.
+Talablar: Node.js 20.12+, JDK 11+ (`javac`, `jar`). JDK faqat runtime kutubxonasini yig'ish uchun kerak.
 
 Avval runtime (`rt.jar`), demo o'yin va o'yinlar ro'yxatini yig'ing:
 
@@ -66,21 +70,40 @@ So'ng serverni ishga tushiring:
 npm run serve
 ```
 
-Ilova http://localhost:8080/ manzilida ochiladi.
+Ilova http://localhost:8080/ manzilida ochiladi (faqat sayt, botsiz).
+
+Bot bilan to'liq server:
+
+```bash
+npm install
+cp .env.example .env   # BOT_TOKEN, DATABASE_URL, ADMIN_IDS ni to'ldiring
+npm start
+```
+
+`PUBLIC_URL` bo'sh bo'lsa, bot long-polling bilan ishlaydi (lokal sinov uchun qulay). `.env` gitga yuklanmaydi.
 
 `public/rt.jar` va `public/games/ilon.jar` allaqachon yig'ilgan. Faqat `rt/src` yoki `demo/src` o'zgarsa, qayta yig'ish kerak. Yangi o'yin qo'shilganda ro'yxatni yangilash uchun `npm run catalog` yetarli.
 
-## Telegram'ga ulash
+## Telegram'ga ulash (Render + Neon)
 
-1. **Hosting.** `public/` papkasini istalgan HTTPS statik hostingga joylang, masalan Render (Static Site), GitHub Pages, Netlify yoki Cloudflare Pages. Build buyrug'i: `node tools/build-catalog.js`, chiqish papkasi: `public`.
-   GitHub Pages uchun tayyor sozlama bor (`.github/workflows/pages.yml`): repozitoriyda *Settings → Pages → Source: GitHub Actions* ni tanlang. Shundan keyin `main` ga har bir push saytni `https://<login>.github.io/<repo>/` manzilida yangilaydi.
-2. **Bot.** [@BotFather](https://t.me/BotFather) orqali bot yarating: `/newbot`.
-3. **Mini App.** BotFather'da `/newapp` (yoki *Bot Settings → Configure Mini App*) bo'limiga hosting manzilini kiriting.
-4. **(Ixtiyoriy) Bot skripti.** Bu skript `/start` ga tugma bilan javob beradi va menyu tugmasini o'rnatadi. Uni ishga tushirish:
+1. **Bot.** [@BotFather](https://t.me/BotFather) da `/newbot` bilan bot yarating va tokenni oling.
+2. **Baza.** [Neon](https://neon.com) da bepul Postgres loyiha oching va **pooled** connection string'ni nusxalang. Jadvallar server birinchi marta ishga tushganda o'zi yaratiladi.
+3. **Render.** *New → Web Service* → shu repozitoriy:
+   - **Build Command:** `npm install && node tools/build-catalog.js`
+   - **Start Command:** `node server/index.js`
+   - **Environment Variables:**
 
-   ```bash
-   BOT_TOKEN=123456:ABC... WEBAPP_URL=https://sizning-sayt.uz/ npm run bot
-   ```
+     | Nomi | Qiymati |
+     | --- | --- |
+     | `BOT_TOKEN` | BotFather bergan token |
+     | `DATABASE_URL` | Neon connection string |
+     | `ADMIN_IDS` | Admin(lar)ning Telegram ID'si, vergul bilan. ID'ni bilish uchun botga `/id` yuboring. |
+
+   `PUBLIC_URL` shart emas: Render `RENDER_EXTERNAL_URL` ni o'zi beradi va server webhook'ni o'zi o'rnatadi.
+   Bepul tarifda server 15 daqiqa so'rovsiz qolsa uxlaydi. Shuning uchun u o'ziga har 10 daqiqada so'rov yuboradi. Buni o'chirish uchun `KEEP_AWAKE=0` qo'ying.
+4. **Mini App.** BotFather'da *Bot Settings → Configure Mini App* (yoki `/newapp`) ga servis manzilini kiriting, masalan `https://nokia-mini-app.onrender.com/`. Bot menyu tugmasini o'zi o'rnatadi.
+
+`public/` papkasini statik hostingga (GitHub Pages, `.github/workflows/pages.yml`) ham qo'yish mumkin. Lekin u holda bot, majburiy obuna va bot orqali qo'shilgan o'yinlar bo'lmaydi, faqat `public/games/` dagi o'yinlar ko'rinadi.
 
 ## Qanday foydalaniladi
 
@@ -132,7 +155,10 @@ Agar o'yin noto'g'ri ko'rinsa yoki boshlanmasa, avval **ekran o'lchamini** o'zga
 | `rt/src` | Java'da yozilgan CLDC/MIDP/Nokia klasslari (`public/rt.jar` ga yig'iladi) |
 | `demo/src` | "Ilon" demo o'yini |
 | `tests/` | JVM testlari (`npm test`), MIDP muvofiqlik MIDlet'i (`tests/midlet`) va tezlik testi (`tests/bench`) |
-| `bot/bot.js` | Telegram bot (ixtiyoriy) |
+| `server/index.js` | HTTP server: Mini App fayllari, `/api/*`, bot webhook'i |
+| `server/bot.js` | Bot: salomlashish, majburiy obuna, admin panel, reklama |
+| `server/db.js` | Postgres (Neon): a'zolar, o'yinlar, kanallar, sozlamalar, reklamalar |
+| `server/access.js` | Telegram `initData` imzosini va kanal obunasini tekshirish |
 
 ## Cheklovlar
 
