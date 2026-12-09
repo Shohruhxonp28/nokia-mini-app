@@ -133,8 +133,11 @@ export class RmsStore {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), 700);
   }
+  // writes only when something changed since the last write
   flush() {
-    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (!this.timer) return;
+    clearTimeout(this.timer);
+    this.timer = null;
     if (this.onChange) this.onChange(this.serialize());
   }
   serialize() {

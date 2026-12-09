@@ -1,0 +1,17 @@
+{
+ "games": [
+  {
+   "id": "ilon",
+   "file": "ilon.jar",
+   "jad": null,
+   "name": "Ilon",
+   "vendor": "Demo",
+   "version": "1.0.0",
+   "icon": "icons/ilon.png",
+   "width": 176,
+   "height": 208,
+   "size": 6115,
+   "v": "4pv-1pd4qgk"
+  }
+ ]
+}

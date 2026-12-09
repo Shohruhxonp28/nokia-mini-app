@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the original demo game (demo/src) into public/demo.jar, compiled against our own rt classes.
+# Builds the original demo game (demo/src) into public/games/ilon.jar, compiled against our own rt classes.
 set -e
 unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +21,6 @@ MicroEdition-Configuration: CLDC-1.1
 MicroEdition-Profile: MIDP-2.0
 Nokia-MIDlet-Original-Display-Size: 176,208
 MF
-rm -f "$ROOT/public/demo.jar"
-(cd "$OUT/classes" && jar --create --manifest "$OUT/MANIFEST.MF" --file "$ROOT/public/demo.jar" .)
-echo "demo.jar: $(stat -c %s "$ROOT/public/demo.jar") bytes"
+mkdir -p "$ROOT/public/games" && rm -f "$ROOT/public/games/ilon.jar"
+(cd "$OUT/classes" && jar --create --manifest "$OUT/MANIFEST.MF" --file "$ROOT/public/games/ilon.jar" .)
+echo "games/ilon.jar: $(stat -c %s "$ROOT/public/games/ilon.jar") bytes"

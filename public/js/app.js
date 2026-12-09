@@ -1,16 +1,15 @@
 // Telegram Mini App shell: game library, player screen and keypad.
-import { Emulator, inspectGame, RmsStore, KEY, loadRuntime, decodeImageBytes } from './emulator.js';
+import { Emulator, inspectGame, RmsStore, KEY, loadRuntime } from './emulator.js';
 import { AudioEngine } from './audio.js';
-import { storage, hashBytes } from './storage.js';
+import { saves, requestPersistence } from './storage.js';
 
 const $ = (s) => document.querySelector(s);
 const TG = window.Telegram && window.Telegram.WebApp;
 const tg = TG && TG.platform && TG.platform !== 'unknown' ? TG : null;
 
 const SIZES = [[128, 128], [128, 160], [176, 208], [176, 220], [208, 208], [240, 320], [320, 240], [352, 416], [360, 640], [640, 360]];
-const DEFAULT_SIZE = [240, 320];
 
-const settings = Object.assign({ sound: true, haptics: true, keypad: 'full' }, JSON.parse(localStorage.getItem('j2me-settings') || '{}'));
+const settings = Object.assign({ sound: true, haptics: true, keypad: 'compact' }, JSON.parse(localStorage.getItem('j2me-settings') || '{}'));
 const saveSettings = () => localStorage.setItem('j2me-settings', JSON.stringify(settings));
 
 const audio = new AudioEngine();
@@ -86,11 +85,31 @@ function sheetItem(parent, label, onClick, opts = {}) {
 }
 
 // ------------------------------------------------------------------ library
-async function renderLibrary() {
-  const list = (await storage.listGames()).sort((a, b) => (b.lastPlayed || b.added) - (a.lastPlayed || a.added));
+// The game list comes from the server (public/games/catalog.json, built from the .jar files the
+// admin puts in public/games/), so only the admin adds games and the list never lives on the device.
+let catalog = [];
+const jarCache = new Map();
+
+const prefs = (() => { try { return JSON.parse(localStorage.getItem('j2me-prefs') || '{}'); } catch (e) { return {}; } })();
+const savePrefs = () => { try { localStorage.setItem('j2me-prefs', JSON.stringify(prefs)); } catch (e) { /* ignore */ } };
+const prefOf = (g) => prefs[g.id] || (prefs[g.id] = {});
+const sizeOf = (g) => { const p = prefs[g.id]; return p && p.w ? [p.w, p.h] : [g.width, g.height]; };
+
+async function loadCatalog() {
+  const r = await fetch('games/catalog.json', { cache: 'no-cache' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  catalog = Array.isArray(j.games) ? j.games : [];
+}
+
+function renderLibrary() {
   const box = $('#games');
   box.innerHTML = '';
-  $('#empty').hidden = list.length > 0;
+  const q = ($('#search').value || '').trim().toLowerCase();
+  $('#search-wrap').hidden = catalog.length < 8;
+  const list = catalog.filter(g => !q || g.name.toLowerCase().includes(q) || (g.vendor || '').toLowerCase().includes(q));
+  $('#empty').hidden = catalog.length > 0;
+  $('#no-match').hidden = !(catalog.length && !list.length);
   for (const g of list) {
     const card = document.createElement('div');
     card.className = 'game-card';
@@ -98,117 +117,99 @@ async function renderLibrary() {
     card.tabIndex = 0;
     const icon = document.createElement('div');
     icon.className = 'icon';
-    if (g.icon) icon.style.backgroundImage = `url(${g.icon})`; else icon.textContent = '🎮';
+    if (g.icon) icon.style.backgroundImage = `url("games/${encodeURI(g.icon)}")`; else icon.textContent = '🎮';
     const name = document.createElement('div');
     name.className = 'name';
     name.textContent = g.name;
     const meta = document.createElement('div');
     meta.className = 'meta';
-    meta.textContent = [g.vendor, `${g.width}×${g.height}`].filter(Boolean).join(' · ');
+    const [w, h] = sizeOf(g);
+    meta.textContent = [g.vendor, `${w}×${h}`].filter(Boolean).join(' · ');
     const more = document.createElement('button');
     more.className = 'more';
     more.textContent = '⋯';
     more.setAttribute('aria-label', 'Sozlamalar');
     more.addEventListener('click', (e) => { e.stopPropagation(); gameMenu(g); });
     card.append(icon, name, meta, more);
-    if (g.builtin) { const b = document.createElement('span'); b.className = 'badge'; b.textContent = 'Demo'; card.appendChild(b); }
     card.addEventListener('click', () => launch(g.id));
+    card.addEventListener('keydown', (e) => { if (e.key === 'Enter') launch(g.id); });
     box.appendChild(card);
   }
 }
+$('#search').addEventListener('input', renderLibrary);
+
+async function showLibrary() {
+  $('#lib-error').hidden = true;
+  $('#lib-loading').hidden = catalog.length > 0;
+  try {
+    await loadCatalog();
+  } catch (e) {
+    console.error(e);
+    if (!catalog.length) { $('#lib-error').hidden = false; $('#lib-loading').hidden = true; return; }
+  }
+  $('#lib-loading').hidden = true;
+  renderLibrary();
+}
+$('#retry').addEventListener('click', showLibrary);
 
 function gameMenu(g) {
+  const [w, h] = sizeOf(g);
   openSheet(g.name, (c) => {
     sheetItem(c, 'O\'ynash', () => launch(g.id));
-    sheetItem(c, 'Ekran o\'lchami', () => sizeMenu(g, false), { note: `${g.width}×${g.height}` });
+    sheetItem(c, 'Ekran o\'lchami', () => sizeMenu(g, false), { note: `${w}×${h}` });
     sheetItem(c, 'Saqlanishlarni o\'chirish', async () => {
-      if (await confirmDialog('Bu o\'yinning saqlangan natijalari o\'chirilsinmi?')) { await storage.deleteSave(g.id); toast('Saqlanishlar o\'chirildi'); }
-    });
-    sheetItem(c, 'O\'yinni o\'chirish', async () => {
-      if (!(await confirmDialog(`"${g.name}" o'chirilsinmi?`))) return;
-      await storage.deleteGame(g.id);
-      if (g.builtin) localStorage.setItem('j2me-demo-removed', '1');
-      renderLibrary();
+      if (await confirmDialog('Bu o\'yinning saqlangan natijalari o\'chirilsinmi?')) { await saves.delete(g.id); toast('Saqlanishlar o\'chirildi'); }
     }, { danger: true });
   });
 }
 
 function sizeMenu(g, restart) {
+  const [cw, ch] = sizeOf(g);
   openSheet('Ekran o\'lchami', (c) => {
-    for (const [w, h] of SIZES) {
-      sheetItem(c, `${w} × ${h}`, async () => {
-        g.width = w; g.height = h;
-        await storage.putGame(g);
+    const list = SIZES.some(([w, h]) => w === g.width && h === g.height) ? SIZES : [[g.width, g.height], ...SIZES];
+    for (const [w, h] of list) {
+      const note = w === g.width && h === g.height ? 'Asl o\'lcham' : w === 128 && h === 128 ? 'Series 40 (eski)' : w === 176 && h === 208 ? 'Series 60' : w === 240 && h === 320 ? 'Ko\'p o\'yinlar uchun' : '';
+      sheetItem(c, `${w} × ${h}`, () => {
+        const p = prefOf(g);
+        if (w === g.width && h === g.height) { delete p.w; delete p.h; } else { p.w = w; p.h = h; }
+        savePrefs();
         if (restart) launch(g.id); else renderLibrary();
-      }, { sel: g.width === w && g.height === h, note: w === 128 && h === 128 ? 'Series 40 (eski)' : w === 176 && h === 208 ? 'Series 60' : w === 240 && h === 320 ? 'Ko\'p o\'yinlar uchun' : '' });
+      }, { sel: cw === w && ch === h, note });
     }
   });
 }
 
-async function iconDataUrl(bytes) {
-  if (!bytes) return null;
-  const c = await decodeImageBytes(bytes);
-  if (!c) return null;
-  try { return c.toDataURL('image/png'); } catch (e) { return null; }
-}
-
-async function addGameFromBytes(jarBuf, jadText, opts = {}) {
-  const info = await inspectGame(jarBuf, jadText);
-  if (!info.midlets.length) throw new Error('Bu faylda J2ME o\'yini (MIDlet) topilmadi');
-  const id = opts.id || hashBytes(jarBuf);
-  const existing = await storage.getGame(id);
-  const size = info.size || (existing ? [existing.width, existing.height] : DEFAULT_SIZE);
-  const g = {
-    id,
-    name: info.name,
-    vendor: info.vendor,
-    version: info.version,
-    icon: await iconDataUrl(info.icon),
-    jar: jarBuf,
-    jad: jadText || null,
-    width: existing ? existing.width : size[0],
-    height: existing ? existing.height : size[1],
-    added: existing ? existing.added : Date.now(),
-    lastPlayed: existing ? existing.lastPlayed : 0,
-    builtin: !!opts.builtin,
-  };
-  await storage.putGame(g);
-  return g;
-}
-
-$('#add-game').addEventListener('click', () => $('#file-input').click());
-$('#file-input').addEventListener('change', async (e) => {
-  const files = [...e.target.files];
-  e.target.value = '';
-  if (!files.length) return;
-  const jads = files.filter(f => /\.jad$/i.test(f.name));
-  const jars = files.filter(f => !/\.jad$/i.test(f.name));
-  if (!jars.length) { toast('.jad bilan birga .jar faylini ham tanlang', true); return; }
-  let added = 0;
-  for (const f of jars) {
-    try {
-      const base = f.name.replace(/\.[^.]+$/, '').toLowerCase();
-      const jad = jads.find(j => j.name.replace(/\.[^.]+$/, '').toLowerCase() === base) || (jads.length === 1 && jars.length === 1 ? jads[0] : null);
-      const jadText = jad ? await jad.text() : null;
-      const g = await addGameFromBytes(await f.arrayBuffer(), jadText);
-      added++;
-      toast(`"${g.name}" qo'shildi`);
-    } catch (err) {
-      console.error(err);
-      toast(`${f.name}: ${/ZIP|JAR/i.test(err.message) ? 'bu .jar fayl emas' : err.message}`, true);
+// Downloads the game's files, showing progress on the loading screen.
+async function fetchGame(g) {
+  const key = g.id + '@' + g.v;
+  if (jarCache.has(key)) return jarCache.get(key);
+  const url = `games/${encodeURIComponent(g.file)}?v=${encodeURIComponent(g.v || '')}`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`O'yin fayli yuklanmadi (HTTP ${r.status})`);
+  const total = +r.headers.get('content-length') || g.size || 0;
+  let buf;
+  if (r.body && total) {
+    const reader = r.body.getReader();
+    const parts = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      $('#loading-text').textContent = `Yuklanmoqda… ${Math.min(100, Math.round(got * 100 / total))}%`;
     }
-  }
-  if (added) renderLibrary();
-});
-
-async function ensureDemo() {
-  if (localStorage.getItem('j2me-demo-removed')) return;
-  if (await storage.getGame('demo-snake')) return;
-  try {
-    const r = await fetch('demo.jar');
-    if (!r.ok) return;
-    await addGameFromBytes(await r.arrayBuffer(), null, { id: 'demo-snake', builtin: true });
-  } catch (e) { console.warn('demo', e); }
+    const u = new Uint8Array(got);
+    let o = 0;
+    for (const p of parts) { u.set(p, o); o += p.length; }
+    buf = u.buffer;
+  } else buf = await r.arrayBuffer();
+  let jad = null;
+  if (g.jad) { try { const jr = await fetch(`games/${encodeURIComponent(g.jad)}?v=${encodeURIComponent(g.v || '')}`); if (jr.ok) jad = await jr.text(); } catch (e) { /* optional */ } }
+  const res = { jar: buf, jad };
+  jarCache.clear();
+  jarCache.set(key, res);
+  return res;
 }
 
 // ------------------------------------------------------------------- player
@@ -219,19 +220,33 @@ function showView(name) {
   if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast('6.2')) tgCall(() => (name === 'player' ? tg.enableClosingConfirmation() : tg.disableClosingConfirmation()));
 }
 
+const KEYPAD_MODES = { full: 'To\'liq', compact: 'Ixcham', minimal: 'Faqat strelkalar (katta ekran)', hidden: 'Yashirilgan (faqat ekranga teginish)' };
 function applyKeypadMode() {
+  if (!KEYPAD_MODES[settings.keypad]) settings.keypad = 'compact';
   const kp = $('#keypad');
   kp.hidden = settings.keypad === 'hidden';
-  kp.classList.toggle('compact', settings.keypad === 'compact');
+  for (const m of ['compact', 'minimal']) kp.classList.toggle(m, settings.keypad === m);
+}
+function keypadMenu() {
+  openSheet('Klaviatura', (c) => {
+    for (const [k, label] of Object.entries(KEYPAD_MODES)) {
+      sheetItem(c, label, () => { settings.keypad = k; saveSettings(); applyKeypadMode(); layout(); }, { sel: settings.keypad === k });
+    }
+  });
 }
 
 function layout() {
   if (!emu) return;
   const area = $('#screen-area');
   const W = emu.width, H = emu.height;
-  const aw = area.clientWidth - 24, ah = area.clientHeight - 40;
+  // the 9px padding of #screen-area holds the 7px bezel drawn around the screen
+  const cs = getComputedStyle(area);
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight), padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  const sb = $('.softbar').offsetHeight + 4;
+  const aw = area.clientWidth - padX, ah = area.clientHeight - padY - sb;
   let s = Math.min(aw / W, ah / H);
-  if (s >= 1) { const f = Math.floor(s); if (f / s > 0.8) s = f; }
+  // snap to a whole multiple only when that costs almost nothing, so pixels stay even
+  if (s >= 1) { const f = Math.floor(s); if (f / s > 0.93) s = f; }
   s = Math.max(0.5, s);
   const c = $('#lcd');
   c.style.width = Math.floor(W * s) + 'px';
@@ -242,9 +257,9 @@ function layout() {
 window.addEventListener('resize', layout);
 if (tg) tgCall(() => tg.onEvent('viewportChanged', layout));
 
-async function launch(id, midletIndex) {
+async function launch(id, midletIndex, temp) {
   if (emu) { emu.destroy(); emu = null; }
-  const g = await storage.getGame(id);
+  const g = temp || catalog.find(x => x.id === id);
   if (!g) return;
   currentGame = g;
   audio.unlock();
@@ -253,21 +268,29 @@ async function launch(id, midletIndex) {
   $('#game-title').textContent = g.name;
   $('#sk-left').textContent = '';
   $('#sk-right').textContent = '';
+  $('#loading-text').textContent = 'Yuklanmoqda…';
   $('#loading').hidden = false;
+  const lcdCtx = $('#lcd').getContext('2d');
+  lcdCtx.clearRect(0, 0, $('#lcd').width, $('#lcd').height);
   try {
-    const info = await inspectGame(g.jar, g.jad);
+    const files = temp ? temp.files : await fetchGame(g);
+    if (currentGame !== g) return;
+    const info = await inspectGame(files.jar, files.jad);
+    if (!info.midlets.length) throw new Error('Bu faylda J2ME o\'yini (MIDlet) topilmadi');
     if (info.midlets.length > 1 && midletIndex === undefined) {
       $('#loading').hidden = true;
-      openSheet('Qaysi ilovani ishga tushirish?', (c) => info.midlets.forEach((m, i) => sheetItem(c, m.name || m.cls, () => launch(id, i))));
+      openSheet('Qaysi ilovani ishga tushirish?', (c) => info.midlets.forEach((m, i) => sheetItem(c, m.name || m.cls, () => launch(id, i, temp))));
       return;
     }
-    const save = await storage.getSave(g.id);
-    const rms = new RmsStore(save, (data) => storage.putSave(g.id, data).catch(e => console.warn('save failed', e)));
+    $('#loading-text').textContent = 'Ishga tushirilmoqda…';
+    const save = await saves.get(g.id);
+    const rms = new RmsStore(save, (data) => saves.put(g.id, data).catch(e => console.warn('save failed', e)));
+    const [w, h] = sizeOf(g);
     emu = new Emulator({
       canvas: $('#lcd'),
       overlay: $('#lcd-overlay'),
-      width: g.width,
-      height: g.height,
+      width: w,
+      height: h,
       audio,
       rms,
       onSoftKeys: (l, r) => { $('#sk-left').textContent = l; $('#sk-right').textContent = r; },
@@ -275,6 +298,7 @@ async function launch(id, midletIndex) {
       onExit: () => exitGame(true),
       onError: (msg) => showError(msg),
       onVibrate: (ms) => {
+        if (!settings.haptics) return;
         if (tg && tg.HapticFeedback && tg.isVersionAtLeast && tg.isVersionAtLeast('6.1')) tgCall(() => tg.HapticFeedback.impactOccurred(ms > 200 ? 'heavy' : 'medium'));
         else if (navigator.vibrate) navigator.vibrate(Math.min(ms, 1000));
       },
@@ -282,8 +306,7 @@ async function launch(id, midletIndex) {
     });
     layout();
     await emu.start(info, midletIndex || 0);
-    g.lastPlayed = Date.now();
-    storage.putGame(g);
+    if (!temp) { prefOf(g).last = Date.now(); savePrefs(); }
   } catch (e) {
     console.error(e);
     showError(e && e.message ? e.message : String(e));
@@ -328,13 +351,12 @@ $('#btn-menu').addEventListener('click', () => {
   if (!g) return;
   openSheet(g.name, (c) => {
     sheetItem(c, 'Qayta boshlash', () => launch(g.id));
-    sheetItem(c, 'Ekran o\'lchami', () => sizeMenu(g, true), { note: `${g.width}×${g.height}` });
+    sheetItem(c, 'Ekran o\'lchami', () => sizeMenu(g, true), { note: sizeOf(g).join('×') });
     sheetItem(c, 'Ovoz', () => { settings.sound = !settings.sound; audio.setMuted(!settings.sound); saveSettings(); }, { note: settings.sound ? 'Yoqilgan' : 'O\'chirilgan' });
     sheetItem(c, 'Tebranish', () => { settings.haptics = !settings.haptics; saveSettings(); }, { note: settings.haptics ? 'Yoqilgan' : 'O\'chirilgan' });
     sheetItem(c, 'Klaviatura', () => {
-      settings.keypad = settings.keypad === 'full' ? 'compact' : settings.keypad === 'compact' ? 'hidden' : 'full';
-      saveSettings(); applyKeypadMode(); layout();
-    }, { note: { full: 'To\'liq', compact: 'Ixcham', hidden: 'Yashirilgan' }[settings.keypad] });
+      keypadMenu();
+    }, { note: KEYPAD_MODES[settings.keypad] });
     sheetItem(c, 'Jurnal (log)', showLog);
     sheetItem(c, 'Chiqish', () => exitGame(), { danger: true });
   });
@@ -407,22 +429,20 @@ window.addEventListener('keyup', (e) => {
 
 document.addEventListener('visibilitychange', () => {
   if (!emu) return;
-  if (document.hidden) emu.pause(); else emu.resume();
+  if (document.hidden) { emu.pause(); if (emu.opts.rms) emu.opts.rms.flush(); } else emu.resume();
 });
 window.addEventListener('pagehide', () => { if (emu) emu.destroy(); });
 
 // ---------------------------------------------------------------------- boot
-(async () => {
-  showView('library');
-  loadRuntime().catch(e => toast('rt.jar yuklanmadi: ' + e.message, true));
-  try {
-    await ensureDemo();
-    await renderLibrary();
-  } catch (e) {
-    console.error(e);
-    toast('Xotira (IndexedDB) ishlamayapti: ' + e.message, true);
-  }
-})();
+showView('library');
+requestPersistence();
+loadRuntime().catch(e => toast('rt.jar yuklanmadi: ' + e.message, true));
+showLibrary();
 
-// for automated tests
-window.__j2me = { get emu() { return emu; }, launch, addGameFromBytes, storage, renderLibrary };
+// for automated tests: run a .jar that is not in the catalog
+async function launchBytes(jar, jad = null, midletIndex) {
+  const info = await inspectGame(jar, jad);
+  const size = info.size || [240, 320];
+  return launch('test', midletIndex, { id: 'test-' + info.name, name: info.name, width: size[0], height: size[1], files: { jar, jad } });
+}
+window.__j2me = { get emu() { return emu; }, launch, launchBytes, saves, get catalog() { return catalog; } };

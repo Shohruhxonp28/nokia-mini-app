@@ -16,8 +16,8 @@ const api = async (method, body) => {
 };
 
 const button = { text: '🎮 O\'yinlarni ochish', web_app: { url: URL_ } };
-const welcome = 'Salom! Bu bot orqali eski Nokia (J2ME, .jar) o\'yinlarini telefoningizda o\'ynashingiz mumkin.\n\n' +
-  '1. Pastdagi tugmani bosing.\n2. "O\'yin qo\'shish" orqali .jar faylini tanlang.\n3. O\'ynang! Saqlanishlar qurilmangizda qoladi.';
+const welcome = 'Salom! Bu bot orqali eski Nokia o\'yinlarini telefoningizda o\'ynashingiz mumkin.\n\n' +
+  'Pastdagi tugmani bosing, o\'yinni tanlang va o\'ynang. Natijalaringiz Telegram hisobingizda saqlanadi.';
 
 async function main() {
   await api('setChatMenuButton', { menu_button: { type: 'web_app', text: 'O\'yinlar', web_app: { url: URL_ } } });
@@ -37,10 +37,7 @@ async function main() {
       offset = u.update_id + 1;
       const m = u.message;
       if (!m || !m.chat) continue;
-      let text = welcome;
-      if (m.document && /\.(jar|jad)$/i.test(m.document.file_name || '')) {
-        text = 'Faylni avval telefoningizga yuklab oling (faylni bosing → Yuklab olish), so\'ng ilovada "O\'yin qo\'shish" orqali tanlang.';
-      }
+      const text = welcome;
       await api('sendMessage', { chat_id: m.chat.id, text, reply_markup: { inline_keyboard: [[button]] } }).catch(e => console.error(e.message));
     }
   }

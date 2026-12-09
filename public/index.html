@@ -20,21 +20,25 @@
         <div class="brand-icon" aria-hidden="true"></div>
         <div>
           <h1>J2ME O'yinlar</h1>
-          <p>Eski telefon o'yinlari (.jar) — to'g'ridan-to'g'ri Telegram'da</p>
+          <p>Eski Nokia o'yinlari — to'g'ridan-to'g'ri Telegram'da</p>
         </div>
       </div>
     </header>
-    <button id="add-game" class="add-btn">
-      <span class="plus">+</span>
-      <span><b>O'yin qo'shish</b><small>.jar (va ixtiyoriy .jad) faylini tanlang</small></span>
-    </button>
-    <input id="file-input" type="file" multiple hidden>
-    <div id="games" class="games"></div>
-    <div id="empty" class="empty" hidden>
-      <p>Hali o'yin yo'q.</p>
-      <p>Telefoningizdagi <b>.jar</b> faylni yuklang — u shu qurilmada saqlanadi.</p>
+    <div id="search-wrap" class="search" hidden>
+      <input id="search" type="search" placeholder="O'yin qidirish…" autocomplete="off" enterkeyhint="search">
     </div>
-    <footer class="lib-foot">O'yinlar va saqlanishlar faqat shu qurilmada saqlanadi.</footer>
+    <div id="lib-loading" class="empty"><div class="spinner"></div></div>
+    <div id="games" class="games"></div>
+    <div id="lib-error" class="empty" hidden>
+      <p>O'yinlar ro'yxatini yuklab bo'lmadi. Internetni tekshiring.</p>
+      <button id="retry" class="pill-btn">Qayta urinish</button>
+    </div>
+    <div id="empty" class="empty" hidden>
+      <p>Hozircha o'yinlar yo'q.</p>
+      <p>Tez orada yangi o'yinlar qo'shiladi.</p>
+    </div>
+    <p id="no-match" class="empty" hidden>Hech narsa topilmadi.</p>
+    <footer class="lib-foot">Natijalaringiz Telegram hisobingizda saqlanadi.</footer>
   </section>
 
   <!-- Player -->
@@ -48,7 +52,7 @@
       <div id="lcd-frame" class="lcd-frame">
         <canvas id="lcd"></canvas>
         <div id="lcd-overlay" class="lcd-overlay" hidden></div>
-        <div id="loading" class="loading" hidden><div class="spinner"></div><span>Yuklanmoqda…</span></div>
+        <div id="loading" class="loading" hidden><div class="spinner"></div><span id="loading-text">Yuklanmoqda…</span></div>
       </div>
       <div class="softbar"><span id="sk-left"></span><span id="sk-right"></span></div>
     </div>

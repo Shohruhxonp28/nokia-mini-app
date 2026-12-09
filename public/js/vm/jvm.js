@@ -623,6 +623,13 @@ export class JVM {
       }
       this.current = null;
       if (t.state === 'running') {
+        if (t.yielded && this.queue.length === 0) {
+          // Thread.yield() with nothing else to run: games spin like this while waiting for the next
+          // frame. Give the CPU back to the browser for a moment instead of burning it at 100%.
+          t.state = 'yieldwait';
+          this.setTimer(() => { if (t.state === 'yieldwait') this.wake(t); }, 1);
+          continue;
+        }
         t.state = 'runnable';
         t.queued = true;
         this.queue.push(t);
