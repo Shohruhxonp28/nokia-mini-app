@@ -11,17 +11,23 @@ const DEFAULT_WELCOME = 'Salom! 👋\n\nBu yerda eski Nokia telefonlarining o\'y
 
 const B = {
   games: '🎮 O\'yinlar', ad: '📢 Reklama', stats: '📊 Statistika',
-  channels: '📌 Majburiy kanallar', settings: '⚙️ Sozlamalar', help: '❓ Yordam',
+  channels: '📌 Majburiy kanallar', settings: '⚙️ Sozlamalar', help: '❓ Yordam', admins: '👮 Adminlar',
 };
-const ADMIN_KB = { keyboard: [[{ text: B.games }, { text: B.ad }], [{ text: B.stats }, { text: B.channels }], [{ text: B.settings }, { text: B.help }]], resize_keyboard: true, is_persistent: true };
+const PICK_USER = '👤 Foydalanuvchini tanlash', CANCEL = 'Bekor qilish';
+const ADMIN_COMMANDS = [{ command: 'start', description: 'Boshlash' }, { command: 'admin', description: 'Admin panel' }, { command: 'id', description: 'Telegram ID' }];
 
-export function createBot({ api, admins, webAppUrl, log = console }) {
+// owners: main admins from ADMIN_IDS (they manage the other admins); admins: owners + admins added in the bot (shared, updated here)
+export function createBot({ api, owners, admins, webAppUrl, log = console }) {
+  owners = owners || new Set(admins);
   const state = new Map(); // adminId -> pending step
   let me = null;
   let broadcastRunning = false;
   const stopRequested = new Set();
 
   const isAdmin = (id) => admins.has(id);
+  const isOwner = (id) => owners.has(id);
+  const adminKb = (id) => ({ keyboard: [[{ text: B.games }, { text: B.ad }], [{ text: B.stats }, { text: B.channels }], [{ text: B.settings }, { text: B.help }],
+    ...(isOwner(id) ? [[{ text: B.admins }]] : [])], resize_keyboard: true, is_persistent: true });
   const send = (chat_id, text, extra = {}) => api.sendMessage({ chat_id, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
   const edit = async (chat_id, message_id, text, extra = {}) => {
     try { await api.editMessageText({ chat_id, message_id, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra }); }
@@ -34,13 +40,16 @@ export function createBot({ api, admins, webAppUrl, log = console }) {
     me = await api.getMe();
     try { await api.setChatMenuButton({ menu_button: { type: 'web_app', text: 'O\'yinlar', web_app: { url: webAppUrl } } }); } catch (e) { log.warn('menu button:', e.message); }
     try { await api.setMyCommands({ commands: [{ command: 'start', description: 'Boshlash' }] }); } catch (e) { /* ignore */ }
-    for (const id of admins) {
-      try {
-        await api.setMyCommands({ scope: { type: 'chat', chat_id: id }, commands: [
-          { command: 'start', description: 'Boshlash' }, { command: 'admin', description: 'Admin panel' }, { command: 'id', description: 'Telegram ID' }] });
-      } catch (e) { /* admin has not started the bot yet */ }
-    }
+    for (const a of await db.listAdmins()) admins.add(a.id);
+    for (const id of admins) await adminCommands(id, true);
     return me;
+  }
+
+  async function adminCommands(id, on) {
+    try {
+      if (on) await api.setMyCommands({ scope: { type: 'chat', chat_id: id }, commands: ADMIN_COMMANDS });
+      else await api.deleteMyCommands({ scope: { type: 'chat', chat_id: id } });
+    } catch (e) { /* the user has not started the bot yet */ }
   }
 
   // ------------------------------------------------------------ users
@@ -125,10 +134,10 @@ export function createBot({ api, admins, webAppUrl, log = console }) {
     if (text === '/admin' || text === '/start') {
       state.delete(id);
       if (text === '/start') await welcome(chat, id);
-      await send(chat, '🛠 <b>Admin panel</b>\nO\'yin qo\'shish uchun <b>.jar</b> faylni shu chatga yuboring.', { reply_markup: ADMIN_KB });
+      await send(chat, '🛠 <b>Admin panel</b>\nO\'yin qo\'shish uchun <b>.jar</b> faylni shu chatga yuboring.', { reply_markup: adminKb(id) });
       return true;
     }
-    if (text === '/cancel' || text === 'Bekor qilish') { state.delete(id); await send(chat, 'Bekor qilindi.', { reply_markup: ADMIN_KB }); return true; }
+    if (text === '/cancel' || text === CANCEL) { state.delete(id); await send(chat, 'Bekor qilindi.', { reply_markup: adminKb(id) }); return true; }
 
     // menu buttons always work, whatever step was pending
     if (Object.values(B).includes(text)) { state.delete(id); return onMenu(msg); }
@@ -165,6 +174,7 @@ export function createBot({ api, admins, webAppUrl, log = console }) {
         return true;
       }
       if (st.mode === 'channel') { await addChannelFrom(msg); return true; }
+      if (st.mode === 'admin_add') { await addAdminFrom(msg); return true; }
       if (st.mode === 'welcome' && text) {
         state.delete(id);
         await db.setSetting('welcome', text.slice(0, 3500));
@@ -189,6 +199,9 @@ export function createBot({ api, admins, webAppUrl, log = console }) {
       case B.channels: await showChannels(chat, null); return true;
       case B.settings: await showSettings(chat, null); return true;
       case B.help: await send(chat, HELP); return true;
+      case B.admins:
+        if (!isOwner(id)) { await send(chat, 'Adminlarni faqat asosiy admin boshqaradi.'); return true; }
+        await showAdmins(chat, null); return true;
     }
     return false;
   }
@@ -231,6 +244,36 @@ export function createBot({ api, admins, webAppUrl, log = console }) {
       }
       case 'bcn': state.delete(id); await answer('Bekor qilindi'); return edit(chat, msgId, '❌ Reklama bekor qilindi.');
       case 'bcs': stopRequested.add(+a); return answer('To\'xtatilmoqda…');
+
+      case 'ada': case 'adr': case 'adx': case 'adl':
+        if (!isOwner(id)) return answer('Faqat asosiy admin uchun', true);
+        if (k === 'adl') { await answer(); return showAdmins(chat, msgId); }
+        if (k === 'ada') {
+          state.set(id, { mode: 'admin_add' });
+          await answer();
+          return send(chat, '👮 <b>Admin qo\'shish</b>\n\nPastdagi <b>«' + PICK_USER + '»</b> tugmasi bilan odamni tanlang. Yoki uning xabarini forward qiling, Telegram ID sini yoki @username ini yozing.\n\n' +
+            '<i>U botga kamida bir marta /start bosgan bo\'lishi kerak.</i>',
+            { reply_markup: { keyboard: [[{ text: PICK_USER, request_users: { request_id: 1, user_is_bot: false, max_quantity: 1 } }], [{ text: CANCEL }]], resize_keyboard: true, one_time_keyboard: true } });
+        }
+        if (k === 'adr') {
+          const u = await db.userById(+a);
+          await answer();
+          return edit(chat, msgId, `🗑 ${u ? userLink(u) : '<code>' + esc(a) + '</code>'} adminlikdan olinsinmi?`,
+            { reply_markup: { inline_keyboard: [[{ text: 'Ha, olib tashlash', callback_data: `adx:${a}` }, { text: 'Yo\'q', callback_data: 'adl' }]] } });
+        }
+        if (k === 'adx') {
+          const target = +a;
+          if (isOwner(target)) return answer('Asosiy adminni bu yerdan olib bo\'lmaydi', true);
+          await db.removeAdmin(target);
+          admins.delete(target);
+          state.delete(target);
+          forgetSubscription(target);
+          await adminCommands(target, false);
+          send(target, 'ℹ️ Siz endi admin emassiz.', { reply_markup: { remove_keyboard: true } }).catch(() => {});
+          await answer('Olib tashlandi');
+          return showAdmins(chat, msgId);
+        }
+        return answer();
 
       case 'sn': { const on = (await db.getSetting('notify_join', '1')) === '1'; await db.setSetting('notify_join', on ? '0' : '1'); await answer(); return showSettings(chat, msgId); }
       case 'sw': state.set(id, { mode: 'welcome' }); await answer(); return send(chat, '✏️ /start bosilganda chiqadigan yangi matnni yozing (bekor qilish: /cancel):');
@@ -354,6 +397,64 @@ export function createBot({ api, admins, webAppUrl, log = console }) {
     }
   }
 
+  // ------------------------------------------------------------ admin: admins (main admins only)
+  async function showAdmins(chat, msgId) {
+    const added = (await db.listAdmins()).filter(a => !isOwner(a.id));
+    const name = (u, id) => u && (u.first_name || u.username) ? userLink({ id, ...u }) + (u.username ? ' @' + esc(u.username) : '') : `<code>${id}</code>`;
+    const lines = [];
+    for (const id of owners) lines.push(`👑 ${name(await db.userById(id), id)} — asosiy admin`);
+    for (const a of added) lines.push(`👮 ${name(a, a.id)}`);
+    const text = `👮 <b>Adminlar: ${owners.size + added.length} ta</b>\n\n${lines.join('\n')}\n\n` +
+      '<i>Adminlar o\'yin qo\'shadi, reklama yuboradi, kanallar va sozlamalarni boshqaradi. Admin qo\'shish va olib tashlash faqat 👑 asosiy adminda. ' +
+      'Asosiy adminlar Render\'dagi ADMIN_IDS da yoziladi.</i>';
+    const rows = added.map(a => [{ text: '🗑 ' + ([a.first_name, a.last_name].filter(Boolean).join(' ') || a.username || a.id), callback_data: `adr:${a.id}` }]);
+    rows.push([{ text: '➕ Admin qo\'shish', callback_data: 'ada' }]);
+    const extra = { reply_markup: { inline_keyboard: rows } };
+    return msgId ? edit(chat, msgId, text, extra) : send(chat, text, extra);
+  }
+
+  async function addAdminFrom(msg) {
+    const chat = msg.chat.id, owner = msg.from.id;
+    let id = null, info = null;
+    const fo = msg.forward_origin;
+    if (msg.users_shared && msg.users_shared.users && msg.users_shared.users[0]) {
+      const su = msg.users_shared.users[0];
+      id = su.user_id; info = { first_name: su.first_name, last_name: su.last_name, username: su.username };
+    } else if (fo && fo.type === 'user') { id = fo.sender_user.id; info = fo.sender_user; }
+    else if (fo && fo.type === 'hidden_user') {
+      return send(chat, '❌ Bu odam forward qilingan xabarlarda profilini yashirgan. Uning ID sini yozing (u botga /id yuborib bilib oladi) yoki «' + PICK_USER + '» tugmasidan foydalaning.');
+    } else if (msg.forward_from) { id = msg.forward_from.id; info = msg.forward_from; }
+    else if (msg.text) {
+      const t = msg.text.trim();
+      if (/^\d{4,15}$/.test(t)) id = +t;
+      else {
+        const m = t.match(/^(?:https?:\/\/)?(?:t\.me\/|@)([A-Za-z0-9_]{4,32})$/);
+        if (m) {
+          const u = await db.userByUsername(m[1]);
+          if (!u) return send(chat, `❌ @${esc(m[1])} topilmadi. U avval botga /start bosishi kerak. Yoki uning ID sini yozing.`);
+          id = +u.id; info = u;
+        }
+      }
+    }
+    if (!id) return send(chat, 'Odamni tanlang, xabarini forward qiling, ID yoki @username yozing. Bekor qilish: /cancel');
+    if (info && info.is_bot) return send(chat, '❌ Botni admin qilib bo\'lmaydi.');
+    state.delete(owner);
+    const known = await db.userById(id);
+    const who = userLink({ id, ...(known || {}), ...(info && info.first_name ? info : {}) });
+    if (isOwner(id)) { await send(chat, `ℹ️ ${who} asosiy admin.`, { reply_markup: adminKb(owner) }); return showAdmins(chat, null); }
+    if (admins.has(id)) { await send(chat, `ℹ️ ${who} allaqachon admin.`, { reply_markup: adminKb(owner) }); return showAdmins(chat, null); }
+    await db.addAdmin(id, owner);
+    admins.add(id);
+    forgetSubscription(id);
+    await adminCommands(id, true);
+    let told = true;
+    try {
+      await send(id, '🛠 Siz botga <b>admin</b> etib tayinlandingiz.\nO\'yin qo\'shish uchun <b>.jar</b> faylni shu chatga yuboring. Yordam: «' + B.help + '».', { reply_markup: adminKb(id) });
+    } catch (e) { told = false; }
+    await send(chat, `✅ ${who} admin qilindi.` + (told ? '' : '\n<i>U botni hali ishga tushirmagan: /start bosganda admin panelni ko\'radi.</i>'), { reply_markup: adminKb(owner) });
+    return showAdmins(chat, null);
+  }
+
   // ------------------------------------------------------------ admin: stats & settings
   async function showStats(chat) {
     const s = await db.stats();
@@ -467,5 +568,7 @@ const HELP = `❓ <b>Admin uchun yordam</b>
 📌 <b>Majburiy kanal:</b> botni kanalga admin qiling → «Majburiy kanallar» → «Kanal qo'shish» → kanaldan post forward qiling.
 
 ⚙️ <b>Sozlamalar:</b> yangi a'zo haqida xabar va /start matni.
+
+👮 <b>Adminlar</b> (faqat asosiy admin): «Adminlar» → «Admin qo'shish» → odamni tanlang. Olib tashlash uchun ro'yxatdagi 🗑 tugmasini bosing.
 
 /admin — panelni ochish, /cancel — amalni bekor qilish, /id — Telegram ID.`;

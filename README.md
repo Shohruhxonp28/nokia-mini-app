@@ -37,6 +37,7 @@ O'yin natijalari (RMS) qurilmada va foydalanuvchining Telegram hisobida (CloudSt
 | 📊 Statistika | Jami a'zolar, faollar, botni bloklaganlar, bugun va 7 kunda qo'shilganlar, eng ko'p o'ynalgan o'yinlar. |
 | 📌 Majburiy kanallar | Botni kanalga **admin** qiling, so'ng «Kanal qo'shish» → kanaldan postni forward qiling yoki `@username` yozing. Obuna bo'lmagan foydalanuvchi botda ham, Mini App'da ham avval kanallar ro'yxatini ko'radi. Yopiq kanal uchun botga «Foydalanuvchi qo'shish» huquqini bering. |
 | ⚙️ Sozlamalar | Yangi a'zo haqida xabarni yoqish/o'chirish, `/start` salomlashish matni. |
+| 👮 Adminlar | Faqat asosiy adminlarda (`ADMIN_IDS`). «Admin qo'shish» → «Foydalanuvchini tanlash» tugmasi bilan odamni tanlang, yoki uning xabarini forward qiling, ID yoki @username yozing. Qo'shilgan admin o'yin, reklama, kanal va sozlamalarni boshqaradi, lekin boshqa adminlarni qo'sha olmaydi. 🗑 tugmasi adminlikdan oladi. Adminlar bazada saqlanadi, server qayta ishga tushsa ham yo'qolmaydi. |
 
 Har bir yangi a'zo kelganda adminlarga ismi, username'i, ID'si va jami a'zolar soni yuboriladi.
 `/id` — o'z Telegram ID'ingizni bilish, `/cancel` — boshlangan amalni bekor qilish.

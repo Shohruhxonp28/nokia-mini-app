@@ -25,7 +25,9 @@ const PORT = +(env.PORT || 8080);
 const TOKEN = (env.BOT_TOKEN || '').trim();
 const DB_URL = env.DATABASE_URL_POOLED || env.DATABASE_URL || '';
 const PUBLIC_URL = (env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
-const ADMINS = new Set((env.ADMIN_IDS || '').split(/[\s,;]+/).filter(Boolean).map(Number).filter(Boolean));
+// main admins (ADMIN_IDS) can add and remove other admins in the bot; ADMINS holds both and is kept up to date by the bot
+const OWNERS = new Set((env.ADMIN_IDS || '').split(/[\s,;]+/).filter(Boolean).map(Number).filter(Boolean));
+const ADMINS = new Set(OWNERS);
 const PUBLIC_DIR = path.join(root, 'public');
 
 let api = null, bot = null, ready = false;
@@ -145,7 +147,7 @@ const server = http.createServer(async (req, res) => {
           lastError: w.last_error_message || null, lastErrorAt: w.last_error_date ? new Date(w.last_error_date * 1000).toISOString() : null, error: w.error };
       }
       return sendJson(res, 200, { ok: true, ...status, bot_username: bot && bot.me ? '@' + bot.me.username : null,
-        config: { BOT_TOKEN: !!TOKEN, DATABASE_URL: !!DB_URL, ADMIN_IDS: ADMINS.size, PUBLIC_URL: PUBLIC_URL || null } });
+        config: { BOT_TOKEN: !!TOKEN, DATABASE_URL: !!DB_URL, ADMIN_IDS: OWNERS.size, admins: ADMINS.size, PUBLIC_URL: PUBLIC_URL || null } });
     }
     if (hookPath && pathname === hookPath && req.method === 'POST') {
       if (req.headers['x-telegram-bot-api-secret-token'] !== hookSecret) { res.writeHead(403).end(); return; }
@@ -173,7 +175,7 @@ async function start() {
     console.warn(status.error + ': faqat sayt ishlaydi (bot, majburiy obuna va bot orqali qo\'shilgan o\'yinlarsiz).');
     return;
   }
-  if (!ADMINS.size) console.warn('ADMIN_IDS berilmagan: admin panel hech kimga ochilmaydi. Botga /id yuborib ID ingizni bilib oling.');
+  if (!OWNERS.size) console.warn('ADMIN_IDS berilmagan: admin panel hech kimga ochilmaydi. Botga /id yuborib ID ingizni bilib oling.');
   // a wrong token or an unreachable database must not kill the site: report it and keep retrying
   for (let attempt = 1; ; attempt++) {
     try { await startBot(); return; }
@@ -193,7 +195,7 @@ async function startBot() {
   }
   api = createApi(TOKEN, env.TELEGRAM_API || undefined);
   const webAppUrl = (PUBLIC_URL || `http://localhost:${PORT}`) + '/';
-  bot = createBot({ api, admins: ADMINS, webAppUrl });
+  bot = createBot({ api, owners: OWNERS, admins: ADMINS, webAppUrl });
   const me = await bot.setup();
   ready = true;
   console.log(`Bot: @${me.username}, adminlar: ${[...ADMINS].join(', ') || '—'}`);

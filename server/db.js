@@ -56,6 +56,11 @@ async function migrate() {
       added_at timestamptz not null default now()
     );
     create table if not exists settings (key text primary key, value text);
+    create table if not exists admins (
+      id bigint primary key,
+      added_by bigint,
+      added_at timestamptz not null default now()
+    );
     create table if not exists broadcasts (
       id serial primary key,
       admin_id bigint not null,
@@ -95,6 +100,19 @@ export async function stats() {
     count(*) filter (where last_seen > now() - interval '1 day') as seen_day
     from users`);
 }
+
+export const userById = (id) => one('select * from users where id = $1', [id]);
+export const userByUsername = (name) => one('select * from users where lower(username) = lower($1) order by last_seen desc limit 1', [name]);
+
+// ---------------------------------------------------------------- admins (added in the bot; ADMIN_IDS are the main admins)
+export const listAdmins = () => all(
+  `select a.id, a.added_by, a.added_at, u.first_name, u.last_name, u.username
+   from admins a left join users u on u.id = a.id order by a.added_at`);
+export async function addAdmin(id, addedBy) {
+  const r = await q('insert into admins (id, added_by) values ($1, $2) on conflict (id) do nothing', [id, addedBy]);
+  return r.rowCount > 0;
+}
+export const removeAdmin = (id) => q('delete from admins where id = $1', [id]);
 
 // ---------------------------------------------------------------- games
 export const gameById = (id) => one('select * from games where id = $1', [id]);
