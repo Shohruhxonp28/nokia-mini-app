@@ -321,6 +321,16 @@ export class Emulator {
 
   releaseAllKeys() { for (const k of [...this.heldKeys.keys()]) this.keyUp(k); }
 
+  // true when the game's own Canvas subclass handles touch (overrides pointerPressed/Released)
+  wantsPointer() {
+    const d = this.current;
+    if (!this.running || !this.isCanvas(d)) return false;
+    for (let c = d.cls; c && c !== this.canvasClass; c = c.super) {
+      if (c.methods.has('pointerPressed(II)V') || c.methods.has('pointerReleased(II)V')) return true;
+    }
+    return false;
+  }
+
   pointer(type, x, y) {
     if (!this.running || !this.isCanvas(this.current)) return;
     this.audio.unlock();

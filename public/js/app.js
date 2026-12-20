@@ -9,8 +9,10 @@ const tg = TG && TG.platform && TG.platform !== 'unknown' ? TG : null;
 
 const SIZES = [[128, 128], [128, 160], [176, 208], [176, 220], [208, 208], [240, 320], [320, 240], [352, 416], [360, 640], [640, 360]];
 
-const settings = Object.assign({ sound: true, haptics: true, keypad: 'compact' }, JSON.parse(localStorage.getItem('j2me-settings') || '{}'));
+const settings = Object.assign({ sound: true, haptics: true, keypad: 'hidden', touch: 'auto' }, JSON.parse(localStorage.getItem('j2me-settings') || '{}'));
 const saveSettings = () => localStorage.setItem('j2me-settings', JSON.stringify(settings));
+// once: switch everyone to the screen-only layout now that touch gestures exist (the keypad stays in ⋮ → Klaviatura)
+if (!settings.kpTouch) { settings.kpTouch = true; settings.keypad = 'hidden'; saveSettings(); }
 
 const audio = new AudioEngine();
 audio.setMuted(!settings.sound);
@@ -246,10 +248,18 @@ function showView(name) {
 
 const KEYPAD_MODES = { full: 'To\'liq', compact: 'Ixcham', minimal: 'Faqat strelkalar (katta ekran)', hidden: 'Yashirilgan (faqat ekranga teginish)' };
 function applyKeypadMode() {
-  if (!KEYPAD_MODES[settings.keypad]) settings.keypad = 'compact';
+  if (!KEYPAD_MODES[settings.keypad]) settings.keypad = 'hidden';
   const kp = $('#keypad');
   kp.hidden = settings.keypad === 'hidden';
   for (const m of ['compact', 'minimal']) kp.classList.toggle(m, settings.keypad === m);
+}
+const TOUCH_MODES = { auto: 'Avtomatik', gestures: 'Imo-ishoralar (surish = strelka, bosish = OK)', pointer: 'To\'g\'ridan-to\'g\'ri o\'yinga' };
+function touchMenu() {
+  openSheet('Ekranga teginish', (c) => {
+    for (const [k, label] of Object.entries(TOUCH_MODES)) {
+      sheetItem(c, label, () => { settings.touch = k; saveSettings(); }, { sel: settings.touch === k });
+    }
+  });
 }
 function keypadMenu() {
   openSheet('Klaviatura', (c) => {
@@ -329,6 +339,7 @@ async function launch(id, midletIndex, temp) {
       onOpenUrl: (url) => { if (/^https?:/i.test(url)) { if (tg) tgCall(() => tg.openLink(url)); else window.open(url, '_blank'); } },
     });
     layout();
+    if (!settings.touchHint) { settings.touchHint = true; saveSettings(); toast('Ekranni suring — strelka, bosing — OK, pastki burchaklar — soft tugmalar. Klaviatura: ⋮ → Klaviatura'); }
     await emu.start(info, midletIndex || 0);
     if (!temp) { prefOf(g).last = Date.now(); savePrefs(); }
   } catch (e) {
@@ -383,6 +394,7 @@ $('#btn-menu').addEventListener('click', () => {
     sheetItem(c, 'Klaviatura', () => {
       keypadMenu();
     }, { note: KEYPAD_MODES[settings.keypad] });
+    sheetItem(c, 'Ekranga teginish', touchMenu, { note: TOUCH_MODES[settings.touch] ? TOUCH_MODES[settings.touch].split(' (')[0] : '' });
     sheetItem(c, 'Jurnal (log)', showLog);
     sheetItem(c, 'Chiqish', () => exitGame(), { danger: true });
   });
@@ -417,18 +429,118 @@ const toGame = (e) => {
   const r = lcd.getBoundingClientRect();
   return [(e.clientX - r.left) * emu.width / r.width, (e.clientY - r.top) * emu.height / r.height];
 };
-let pointerDown = false;
+// Two ways to use the screen:
+//  - pointer: touches go to the game as-is (for games made for touch phones);
+//  - gestures: touches become keys, so key-only games play without the keypad.
+//      slide = arrow held while the finger stays (floating joystick),
+//      tap = OK (FIRE), hold still = OK held,
+//      tap in a bottom corner = left / right soft key,
+//      second finger while sliding = OK (e.g. jump while running).
+// 'auto' uses pointer only when the game itself handles pointer events.
+const touchActive = (e) => emu && $('#sheet').hidden;
+const useGestures = () => settings.touch === 'gestures' || (settings.touch !== 'pointer' && !emu.wantsPointer());
+const G = { dead: 14, max: 48, holdMs: 220, tapKeyMs: 90 }; // CSS px / ms
+const touches = new Map(); // pointerId -> state
+const ring = document.createElement('div');
+ring.className = 'touch-ring';
+ring.hidden = true;
+ring.innerHTML = '<i></i>';
+$('#lcd-frame').appendChild(ring);
+
+function tapKey(code) {
+  emu.keyDown(code);
+  setTimeout(() => { if (emu) emu.keyUp(code); }, G.tapKeyMs);
+}
+function showRing(t) {
+  const fr = $('#lcd-frame').getBoundingClientRect();
+  ring.hidden = false;
+  ring.style.left = (t.ax - fr.left) + 'px';
+  ring.style.top = (t.ay - fr.top) + 'px';
+  const dot = ring.firstChild;
+  const dx = Math.max(-G.max, Math.min(G.max, t.x - t.ax)), dy = Math.max(-G.max, Math.min(G.max, t.y - t.ay));
+  dot.style.transform = `translate(${dx}px, ${dy}px)`;
+  ring.classList.toggle('on', !!t.key);
+}
+function setTouchKey(t, code) {
+  if (t.key === code) return;
+  if (t.key) emu.keyUp(t.key);
+  t.key = code;
+  if (code) { emu.keyDown(code); haptic('light'); }
+}
+function gestureMove(t) {
+  let dx = t.x - t.ax, dy = t.y - t.ay;
+  const d = Math.hypot(dx, dy);
+  // drag the anchor along so turning back reacts at once
+  if (d > G.max) { t.ax = t.x - dx / d * G.max; t.ay = t.y - dy / d * G.max; dx = t.x - t.ax; dy = t.y - t.ay; }
+  if (d < G.dead) {
+    if (t.mode === 'dir') setTouchKey(t, 0);
+    return;
+  }
+  clearTimeout(t.holdTimer);
+  t.mode = 'dir';
+  // keep the current axis unless the other one clearly wins (no flicker on diagonals)
+  const ax = Math.abs(dx), ay = Math.abs(dy);
+  const cur = t.key === KEY.LEFT || t.key === KEY.RIGHT ? 'x' : t.key === KEY.UP || t.key === KEY.DOWN ? 'y' : null;
+  const axis = cur === 'x' ? (ay > ax * 1.4 ? 'y' : 'x') : cur === 'y' ? (ax > ay * 1.4 ? 'x' : 'y') : (ax >= ay ? 'x' : 'y');
+  setTouchKey(t, axis === 'x' ? (dx < 0 ? KEY.LEFT : KEY.RIGHT) : (dy < 0 ? KEY.UP : KEY.DOWN));
+}
+
 lcd.addEventListener('pointerdown', (e) => {
-  if (!emu) return;
+  if (!touchActive()) return;
   e.preventDefault();
   try { lcd.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
-  pointerDown = true;
-  emu.pointer('down', ...toGame(e));
+  if (!useGestures()) {
+    touches.set(e.pointerId, { raw: true });
+    emu.pointer('down', ...toGame(e));
+    return;
+  }
+  audio.unlock();
+  // another finger is already steering: this one is the action button
+  for (const o of touches.values()) {
+    if (!o.raw && o.mode === 'dir') { touches.set(e.pointerId, { second: true }); emu.keyDown(KEY.FIRE); haptic('light'); return; }
+  }
+  const t = { ax: e.clientX, ay: e.clientY, x: e.clientX, y: e.clientY, mode: 'pending', key: 0, t0: performance.now() };
+  t.holdTimer = setTimeout(() => { if (t.mode === 'pending') { t.mode = 'hold'; setTouchKey(t, KEY.FIRE); } }, G.holdMs);
+  touches.set(e.pointerId, t);
+  showRing(t);
 });
-lcd.addEventListener('pointermove', (e) => { if (emu && pointerDown) emu.pointer('drag', ...toGame(e)); });
-const lcdUp = (e) => { if (emu && pointerDown) { pointerDown = false; emu.pointer('up', ...toGame(e)); } };
+lcd.addEventListener('pointermove', (e) => {
+  const t = touches.get(e.pointerId);
+  if (!t || !emu) return;
+  if (t.raw) { emu.pointer('drag', ...toGame(e)); return; }
+  if (t.second) return;
+  t.x = e.clientX; t.y = e.clientY;
+  if (t.mode === 'hold' && Math.hypot(t.x - t.ax, t.y - t.ay) >= G.dead) setTouchKey(t, 0);
+  gestureMove(t);
+  showRing(t);
+});
+const lcdUp = (e) => {
+  const t = touches.get(e.pointerId);
+  if (!t) return;
+  touches.delete(e.pointerId);
+  if (!emu) return;
+  if (t.raw) { emu.pointer('up', ...toGame(e)); return; }
+  if (t.second) { emu.keyUp(KEY.FIRE); return; }
+  clearTimeout(t.holdTimer);
+  if (t.mode === 'pending' && e.type === 'pointerup') {
+    // a quick tap: soft keys in the bottom corners, OK anywhere else
+    const r = lcd.getBoundingClientRect();
+    const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+    const code = fy > 0.8 && fx < 0.3 ? KEY.SOFT1 : fy > 0.8 && fx > 0.7 ? KEY.SOFT2 : KEY.FIRE;
+    haptic('light');
+    tapKey(code);
+  } else setTouchKey(t, 0);
+  if (![...touches.values()].some(o => !o.raw && !o.second)) ring.hidden = true;
+};
 lcd.addEventListener('pointerup', lcdUp);
 lcd.addEventListener('pointercancel', lcdUp);
+lcd.addEventListener('lostpointercapture', lcdUp);
+lcd.addEventListener('contextmenu', e => e.preventDefault());
+
+// the soft-key labels under the screen work as buttons too
+for (const [id, code] of [['#sk-left', KEY.SOFT1], ['#sk-right', KEY.SOFT2]]) {
+  $(id).addEventListener('pointerdown', (e) => { if (!touchActive()) return; e.preventDefault(); haptic('light'); tapKey(code); });
+}
 
 // physical keyboard
 const KEYMAP = {

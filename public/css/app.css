@@ -70,7 +70,12 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
   box-shadow: 0 0 0 6px #0b0d10, 0 0 0 7px #ffffff12, 0 10px 30px #0008; }
 #lcd { display: block; image-rendering: pixelated; image-rendering: crisp-edges; touch-action: none; }
 .softbar { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 13px; color: #c7d2de; min-height: 18px; padding: 0 4px; }
-.softbar span { max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.softbar span { max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;  cursor: pointer; user-select: none; -webkit-user-select: none; }
+.touch-ring { position: absolute; width: 76px; height: 76px; margin: -38px 0 0 -38px; border-radius: 50%; pointer-events: none;
+  border: 2px solid #ffffff38; background: #ffffff0d; transition: opacity .15s; opacity: .55; }
+.touch-ring.on { opacity: .9; border-color: #3fa7ff99; }
+.touch-ring i { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; background: #ffffff55; }
+.touch-ring.on i { background: #3fa7ffaa; }
 
 .loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: #000c; color: #cfd8e3; font-size: 13px; }
 .spinner { width: 28px; height: 28px; border-radius: 50%; border: 3px solid #ffffff30; border-top-color: var(--accent); animation: spin .8s linear infinite; }
