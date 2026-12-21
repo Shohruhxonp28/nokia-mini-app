@@ -32,17 +32,18 @@ export async function missingChannels(api, userId, admins) {
   const hit = cache.get(userId);
   if (hit && hit.until > Date.now()) return hit.missing;
   const channels = await db.listChannels();
-  const missing = [];
-  for (const c of channels) {
+  // all channels are checked at once
+  const results = await Promise.all(channels.map(async (c) => {
     try {
       const m = await api.getChatMember({ chat_id: c.chat_id, user_id: userId });
-      const ok = OK_STATUSES.has(m.status) || (m.status === 'restricted' && m.is_member);
-      if (!ok) missing.push(c);
+      return OK_STATUSES.has(m.status) || (m.status === 'restricted' && m.is_member);
     } catch (e) {
       // the bot lost access to this channel: do not lock users out because of it
       console.warn('subscription check failed for', c.chat_id, e.message);
+      return true;
     }
-  }
+  }));
+  const missing = channels.filter((c, i) => !results[i]);
   cache.set(userId, { until: Date.now() + (missing.length ? 5000 : 120000), missing });
   if (cache.size > 50000) cache.clear();
   return missing;

@@ -97,11 +97,11 @@ async function handleApi(req, res, pathname) {
 
   if (pathname === '/api/catalog') {
     const list = staticCatalog().map(g => ({ ...g, url: `games/${encodeURIComponent(g.file)}?v=${encodeURIComponent(g.v || '')}`,
-      jadUrl: g.jad ? `games/${encodeURIComponent(g.jad)}` : null, icon: g.icon ? `games/${g.icon}` : null }));
+      jadUrl: g.jad ? `games/${encodeURIComponent(g.jad)}?v=${encodeURIComponent(g.v || '')}` : null, icon: g.icon ? `games/${g.icon}` : null }));
     if (ready) {
       for (const g of await db.listGames(false)) {
         list.unshift({ id: 'db-' + g.id, name: g.name, vendor: g.vendor, version: g.version, width: g.width, height: g.height, size: g.size,
-          v: g.file_unique_id, url: `api/games/${g.id}/file?v=${encodeURIComponent(g.file_unique_id || '')}`, jadUrl: `api/games/${g.id}/jad`,
+          v: g.file_unique_id, url: `api/games/${g.id}/file?v=${encodeURIComponent(g.file_unique_id || '')}`, jadUrl: g.has_jad ? `api/games/${g.id}/jad?v=${encodeURIComponent(g.file_unique_id || '')}` : null,
           icon: g.has_icon ? `api/games/${g.id}/icon?v=${encodeURIComponent(g.file_unique_id || '')}` : null, protected: true });
       }
     }
@@ -210,6 +210,24 @@ async function startBot() {
   }
   status.error = null;
   bot.resumeBroadcasts().catch(e => console.error('resume broadcasts:', e.message));
+  warmGameFiles().catch(e => console.warn('warm cache:', e.message));
+}
+
+// After a restart the in-memory file cache is empty, so the first player of each game would wait
+// for the download from Telegram. Fetch the most played games ahead of time instead.
+async function warmGameFiles() {
+  const games = (await db.listGames(false)).sort((a, b) => (b.plays || 0) - (a.plays || 0));
+  let total = 0;
+  for (const row of games) {
+    if (total + (row.size || 0) > files.max * 0.75) break;
+    const g = await db.gameById(row.id);
+    if (!g || !g.file_id) continue;
+    try {
+      total += (await files.get(g.file_id, () => api.download(g.file_id))).length;
+      if (g.jad_file_id) await files.get(g.jad_file_id, () => api.download(g.jad_file_id));
+    } catch (e) { console.warn('warm cache:', g.name, e.message); }
+  }
+  console.log(`O'yinlar keshi tayyor: ${Math.round(total / 1024)} KB`);
 }
 
 // Local development without a public address: long polling.

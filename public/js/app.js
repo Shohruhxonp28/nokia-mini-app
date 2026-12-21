@@ -112,7 +112,7 @@ async function loadCatalog() {
   const j = await r.json();
   catalog = (Array.isArray(j.games) ? j.games : []).map(g => ({ ...g,
     url: `games/${encodeURIComponent(g.file)}?v=${encodeURIComponent(g.v || '')}`,
-    jadUrl: g.jad ? `games/${encodeURIComponent(g.jad)}` : null,
+    jadUrl: g.jad ? `games/${encodeURIComponent(g.jad)}?v=${encodeURIComponent(g.v || '')}` : null,
     icon: g.icon ? `games/${g.icon}` : null }));
 }
 
@@ -198,9 +198,41 @@ function sizeMenu(g, restart) {
 }
 
 // Downloads the game's files, showing progress on the loading screen.
+// Game files are also kept on the device (Cache Storage), keyed by their versioned URL, so a game
+// opens instantly the second time. Access is still checked when the app starts (channel gate).
+const FILE_CACHE = 'j2me-games-v1';
+async function cachedFiles(g) {
+  try {
+    if (typeof caches === 'undefined') return null;
+    const c = await caches.open(FILE_CACHE);
+    const jr = await c.match(g.url);
+    if (!jr) return null;
+    const jdr = g.jadUrl ? await c.match(g.jadUrl) : null;
+    return { jar: await jr.arrayBuffer(), jad: jdr ? await jdr.text() : null };
+  } catch (e) { return null; }
+}
+async function storeFiles(g, res) {
+  try {
+    if (typeof caches === 'undefined') return;
+    const c = await caches.open(FILE_CACHE);
+    const keep = [g.url, g.jadUrl].filter(Boolean).map(u => new URL(u, location.href));
+    // drop older versions of this game's files (same path, other ?v=)
+    for (const req of await c.keys()) {
+      const u = new URL(req.url);
+      if (keep.some(k => k.pathname === u.pathname && k.search !== u.search)) await c.delete(req);
+    }
+    await c.put(g.url, new Response(res.jar, { headers: { 'Content-Type': 'application/java-archive' } }));
+    if (res.jad != null && g.jadUrl) await c.put(g.jadUrl, new Response(res.jad));
+  } catch (e) { /* quota or private mode: just skip */ }
+}
+
 async function fetchGame(g) {
   const key = g.id + '@' + g.v;
   if (jarCache.has(key)) return jarCache.get(key);
+  const hit = await cachedFiles(g);
+  if (hit) { jarCache.clear(); jarCache.set(key, hit); return hit; }
+  // the .jad (if any) comes in parallel with the .jar
+  const jadP = g.jadUrl ? fetch(g.jadUrl, { headers: authHeaders() }).then(r => (r.ok ? r.text() : null)).catch(() => null) : Promise.resolve(null);
   const r = await fetch(g.url, { headers: authHeaders() });
   if (!r.ok) {
     let j = null;
@@ -229,11 +261,11 @@ async function fetchGame(g) {
     for (const p of parts) { u.set(p, o); o += p.length; }
     buf = u.buffer;
   } else buf = await r.arrayBuffer();
-  let jad = null;
-  if (g.jadUrl) { try { const jr = await fetch(g.jadUrl, { headers: authHeaders() }); if (jr.ok) jad = await jr.text(); } catch (e) { /* optional */ } }
+  const jad = await jadP;
   const res = { jar: buf, jad };
   jarCache.clear();
   jarCache.set(key, res);
+  storeFiles(g, res);
   return res;
 }
 

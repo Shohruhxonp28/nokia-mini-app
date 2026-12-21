@@ -117,7 +117,7 @@ export const removeAdmin = (id) => q('delete from admins where id = $1', [id]);
 // ---------------------------------------------------------------- games
 export const gameById = (id) => one('select * from games where id = $1', [id]);
 export const listGames = (includeHidden) => all(
-  `select id, name, vendor, version, size, width, height, hidden, plays, (icon is not null) as has_icon, file_unique_id
+  `select id, name, vendor, version, size, width, height, hidden, plays, (icon is not null) as has_icon, (jad_file_id is not null) as has_jad, file_unique_id
    from games ${includeHidden ? '' : 'where not hidden'} order by added_at desc`);
 export async function addGame(g) {
   return one(
