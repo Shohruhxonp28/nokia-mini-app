@@ -41,6 +41,21 @@
     <footer class="lib-foot">Natijalaringiz Telegram hisobingizda saqlanadi.</footer>
   </section>
 
+  <!-- Ranking -->
+  <section id="top" class="view page" hidden>
+    <h2>🏆 Reyting</h2>
+    <div class="seg" role="tablist">
+      <button id="top-week" class="on">7 kun</button>
+      <button id="top-all">Umumiy</button>
+    </div>
+    <div id="top-list"></div>
+  </section>
+
+  <!-- Profile -->
+  <section id="profile" class="view page" hidden>
+    <div id="profile-body"></div>
+  </section>
+
   <!-- Mandatory channels -->
   <section id="gate" class="view gate" hidden>
     <div class="gate-box">
@@ -100,6 +115,12 @@
       </div>
     </div>
   </section>
+
+  <nav id="tabs" class="tabs" hidden>
+    <button data-tab="library"><span>🎮</span>O'yinlar</button>
+    <button data-tab="top"><span>🏆</span>Reyting</button>
+    <button data-tab="profile"><span>👤</span>Profil</button>
+  </nav>
 
   <!-- Sheets / dialogs -->
   <div id="sheet" class="sheet" hidden>

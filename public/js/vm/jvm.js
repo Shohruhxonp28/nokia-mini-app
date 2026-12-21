@@ -168,6 +168,7 @@ class StrInit { }
 export class JVM {
   constructor(opts) {
     this.classes = new Map();
+    this.missing = new Set(); // classes the game asked for that do not exist here
     this.natives = new Map();
     this.findClassBytes = opts.findClassBytes; // name -> Uint8Array|null
     this.log = opts.log || ((s, err) => (err ? console.error : console.log)(s));
@@ -209,7 +210,7 @@ export class JVM {
     if (c) return c;
     if (name[0] === '[') return this.arrayClass(name);
     const bytes = this.findClassBytes(name);
-    if (!bytes) throw this.throwNew('java/lang/NoClassDefFoundError', name.replace(/\//g, '.'));
+    if (!bytes) { this.missing.add(name); throw this.throwNew('java/lang/NoClassDefFoundError', name.replace(/\//g, '.')); }
     const cf = parseClass(bytes);
     if (cf.name !== name) throw this.throwNew('java/lang/NoClassDefFoundError', name + ' (wrong name: ' + cf.name + ')');
     c = new JClass(this, name);
@@ -218,7 +219,7 @@ export class JVM {
       c.access = cf.access;
       c.isInterface = !!(cf.access & ACC.INTERFACE);
       if (cf.superName) c.super = this.loadClass(cf.superName);
-      c.interfaces = cf.interfaces.map(n => this.loadClass(n));
+      c.interfaces = cf.interfaces.map(n => this.loadInterface(n));
     } catch (e) {
       this.classes.delete(name);
       throw e;
@@ -252,6 +253,21 @@ export class JVM {
     }
     if (name === 'java/lang/String') for (const m of c.methods.values()) if (m.name === '<init>') m.isStringInit = true;
     return c;
+  }
+
+  // An optional phone API (SMS listener, vendor add-ons...) may be missing: the game's class still loads
+  // with an empty interface in its place, since nothing in the emulator ever calls it.
+  loadInterface(name) {
+    try { return this.loadClass(name); } catch (e) {
+      if (this.findClassBytes(name)) throw e;
+      const c = new JClass(this, name);
+      c.access = ACC.INTERFACE | ACC.ABSTRACT;
+      c.isInterface = true;
+      c.super = this.objectClass;
+      c.state = 2;
+      this.classes.set(name, c);
+      return c;
+    }
   }
 
   arrayClass(name) {

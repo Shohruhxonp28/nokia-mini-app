@@ -14,7 +14,8 @@ const B = {
   channels: '📌 Majburiy kanallar', settings: '⚙️ Sozlamalar', help: '❓ Yordam', admins: '👮 Adminlar',
 };
 const PICK_USER = '👤 Foydalanuvchini tanlash', CANCEL = 'Bekor qilish';
-const ADMIN_COMMANDS = [{ command: 'start', description: 'Boshlash' }, { command: 'admin', description: 'Admin panel' }, { command: 'id', description: 'Telegram ID' }];
+const USER_COMMANDS = [{ command: 'start', description: 'Boshlash' }, { command: 'taklif', description: 'Do\'stlarni taklif qilish' }, { command: 'reyting', description: 'Eng faol o\'yinchilar' }];
+const ADMIN_COMMANDS = [...USER_COMMANDS, { command: 'admin', description: 'Admin panel' }, { command: 'id', description: 'Telegram ID' }];
 
 // owners: main admins from ADMIN_IDS (they manage the other admins); admins: owners + admins added in the bot (shared, updated here)
 export function createBot({ api, owners, admins, webAppUrl, log = console }) {
@@ -34,12 +35,16 @@ export function createBot({ api, owners, admins, webAppUrl, log = console }) {
     catch (e) { if (!/not modified/.test(e.description || '')) throw e; }
   };
   const userLink = (u) => `<a href="tg://user?id=${u.id}">${esc([u.first_name, u.last_name].filter(Boolean).join(' ') || 'Foydalanuvchi')}</a>`;
-  const openButton = () => ({ inline_keyboard: [[{ text: '🎮 O\'yinlarni ochish', web_app: { url: webAppUrl } }]] });
+  const openButton = () => ({ inline_keyboard: [
+    [{ text: '🎮 O\'yinlarni ochish', web_app: { url: webAppUrl } }],
+    [{ text: '👥 Do\'stlarni taklif qilish', callback_data: 'ref' }, { text: '🏆 Reyting', callback_data: 'top' }],
+  ] });
+  const refLink = (id) => `https://t.me/${me.username}?start=ref_${id}`;
 
   async function setup() {
     me = await api.getMe();
     try { await api.setChatMenuButton({ menu_button: { type: 'web_app', text: 'O\'yinlar', web_app: { url: webAppUrl } } }); } catch (e) { log.warn('menu button:', e.message); }
-    try { await api.setMyCommands({ commands: [{ command: 'start', description: 'Boshlash' }] }); } catch (e) { /* ignore */ }
+    try { await api.setMyCommands({ commands: USER_COMMANDS }); } catch (e) { /* ignore */ }
     for (const a of await db.listAdmins()) admins.add(a.id);
     for (const id of admins) await adminCommands(id, true);
     return me;
@@ -54,14 +59,42 @@ export function createBot({ api, owners, admins, webAppUrl, log = console }) {
 
   // ------------------------------------------------------------ users
   // Registers the user; tells the admins about new members.
-  async function registerUser(u) {
+  async function registerUser(u, refBy) {
     if (!u || u.is_bot) return;
     const isNew = await db.touchUser(u);
+    // an invitation only works for someone who was not in the bot before
+    if (isNew && refBy && refBy !== u.id && await db.userById(refBy)) await db.setReferrer(u.id, refBy);
     if (isNew && !isAdmin(u.id) && (await db.getSetting('notify_join', '1')) === '1') {
       const total = await db.userCount();
       const text = `🆕 <b>Yangi a'zo</b>\n${userLink(u)}${u.username ? ' @' + esc(u.username) : ''}\nID: <code>${u.id}</code>\nJami a'zolar: <b>${total}</b>`;
       for (const a of admins) send(a, text).catch(() => {});
     }
+  }
+
+  // Called when the user is in every mandatory channel: credits whoever invited them.
+  async function confirmReferral(u) {
+    const refBy = await db.confirmReferral(u.id);
+    if (!refBy) return;
+    const n = await db.referralCount(refBy);
+    send(refBy, `🎉 Do'stingiz ${esc(u.first_name || '')} qo'shildi: <b>+${db.POINTS_PER_FRIEND} ball</b>\nTaklif qilgan do'stlaringiz: <b>${n}</b>`).catch(() => {});
+  }
+
+  async function showReferral(chatId, userId) {
+    const link = refLink(userId), n = await db.referralCount(userId);
+    const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent('🎮 Eski Nokia o\'yinlarini Telegram\'da o\'ynaymiz!')}`;
+    return send(chatId, `👥 <b>Do'stlarni taklif qiling</b>\n\nHar bir yangi do'st uchun <b>${db.POINTS_PER_FRIEND} ball</b> olasiz. Do'stingiz havola orqali kirib, o'yinlar ro'yxatini ochganda hisoblanadi.\n\n` +
+      `Sizning havolangiz:\n${link}\n\nTaklif qilganlaringiz: <b>${n}</b>`,
+      { reply_markup: { inline_keyboard: [[{ text: '📤 Do\'stlarga yuborish', url: share }]] } });
+  }
+
+  async function showTop(chatId, userId) {
+    const [top, mine] = await Promise.all([db.topPlayers(true, 10), db.playerRank(userId, true)]);
+    const medal = (r) => ['🥇', '🥈', '🥉'][r - 1] || `${r}.`;
+    const text = '🏆 <b>Haftalik reyting</b>\n\n' +
+      (top.length ? top.map(p => `${medal(p.rank)} ${esc(p.first_name || 'O\'yinchi')} — <b>${p.points}</b> ball`).join('\n') : 'Hali hech kim ball to\'plamadi. Birinchi bo\'ling!') +
+      `\n\nSiz: ${mine ? `<b>${mine.rank}-o'rin</b>, ${mine.points} ball` : 'hali ball yo\'q'}\n\n` +
+      `<i>1 daqiqa o'yin = ${db.POINTS_PER_MINUTE} ball, 1 do'st = ${db.POINTS_PER_FRIEND} ball.</i>`;
+    return send(chatId, text, { reply_markup: { inline_keyboard: [[{ text: '🎮 O\'ynash', web_app: { url: webAppUrl } }]] } });
   }
 
   async function gateMessage(missing) {
@@ -98,8 +131,11 @@ export function createBot({ api, owners, admins, webAppUrl, log = console }) {
   async function onMessage(msg) {
     if (msg.chat.type !== 'private' || !msg.from) return;
     const u = msg.from;
-    await registerUser(u);
     const text = msg.text || '';
+    const ref = /^\/start ref_(\d{1,15})$/.exec(text);
+    await registerUser(u, ref ? +ref[1] : null);
+    if (text === '/taklif') return showReferral(msg.chat.id, u.id);
+    if (text === '/reyting') return showTop(msg.chat.id, u.id);
     if (text === '/id') return send(msg.chat.id, `Sizning Telegram ID: <code>${u.id}</code>`);
     if (isAdmin(u.id)) { const handled = await onAdminMessage(msg); if (handled) return; }
     return welcome(msg.chat.id, u.id);
@@ -122,6 +158,8 @@ export function createBot({ api, owners, admins, webAppUrl, log = console }) {
       if (chatId) { await api.deleteMessage({ chat_id: chatId, message_id: msgId }).catch(() => {}); await welcome(chatId, cq.from.id); }
       return;
     }
+    if (data === 'ref') { await answer(); return chatId && showReferral(chatId, cq.from.id); }
+    if (data === 'top') { await answer(); return chatId && showTop(chatId, cq.from.id); }
     if (!isAdmin(cq.from.id)) return answer();
     await onAdminCallback(cq, data, chatId, msgId, answer);
   }
@@ -277,6 +315,8 @@ export function createBot({ api, owners, admins, webAppUrl, log = console }) {
 
       case 'sn': { const on = (await db.getSetting('notify_join', '1')) === '1'; await db.setSetting('notify_join', on ? '0' : '1'); await answer(); return showSettings(chat, msgId); }
       case 'sw': state.set(id, { mode: 'welcome' }); await answer(); return send(chat, '✏️ /start bosilganda chiqadigan yangi matnni yozing (bekor qilish: /cancel):');
+      case 'er': await answer(); return showGameErrors(chat);
+      case 'ex': await db.clearGameErrors(); await answer('Tozalandi'); return edit(chat, msgId, '✅ Xatolar ro\'yxati tozalandi.');
       case 'sr': await db.setSetting('welcome', DEFAULT_WELCOME); await answer('Standart matn tiklandi'); return showSettings(chat, msgId);
     }
     return answer();
@@ -466,11 +506,20 @@ export function createBot({ api, owners, admins, webAppUrl, log = console }) {
       `✅ Faol (botni bloklamagan): ${s.active}`,
       `🚫 Botni bloklagan: ${s.blocked}`,
       `🆕 Bugun qo'shilgan: ${s.new_day} · 7 kunda: ${s.new_week}`,
+      `👥 Taklif orqali kelgan: ${s.referred}`,
       `🕐 So'nggi 24 soatda faol: ${s.seen_day}`,
       `🎮 O'yinlar: ${gcount}`,
       games.length ? '\n<b>Eng ko\'p o\'ynalgan:</b>\n' + games.map((g, i) => `${i + 1}. ${esc(g.name)} — ${g.plays}`).join('\n') : '',
     ].filter(Boolean).join('\n');
-    return send(chat, text);
+    return send(chat, text, { reply_markup: { inline_keyboard: [[{ text: '⚠️ Ochilmagan o\'yinlar', callback_data: 'er' }]] } });
+  }
+
+  // Games that failed on players' phones, reported by the app.
+  async function showGameErrors(chat) {
+    const list = await db.listGameErrors();
+    if (!list.length) return send(chat, '✅ Ochilmagan o\'yinlar haqida xabar yo\'q.');
+    const lines = list.map(e => `• <b>${esc(e.name.slice(0, 60))}</b> (${e.count} marta)\n<code>${esc(e.error.slice(0, 80))}</code>`);
+    return send(chat, '⚠️ <b>Ochilmagan o\'yinlar</b>\n\n' + lines.join('\n'), { reply_markup: { inline_keyboard: [[{ text: '🧹 Ro\'yxatni tozalash', callback_data: 'ex' }]] } });
   }
 
   async function showSettings(chat, msgId) {
@@ -556,7 +605,7 @@ export function createBot({ api, owners, admins, webAppUrl, log = console }) {
     }
   }
 
-  return { setup, handleUpdate, registerUser, resumeBroadcasts, get me() { return me; } };
+  return { setup, handleUpdate, registerUser, confirmReferral, refLink, resumeBroadcasts, get me() { return me; } };
 }
 
 const HELP = `❓ <b>Admin uchun yordam</b>

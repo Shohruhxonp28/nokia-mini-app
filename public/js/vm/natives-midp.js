@@ -42,8 +42,20 @@ export function midpNatives(vm, host) {
   let eventThread = null;
   let lastEventObj = null;
 
+  let lastSerialPaint = 0, frameTimer = false;
   function takeEvent(args) {
-    if (events.length) {
+    // repaint + callSerially loops have no delay of their own: hold them to about 60 frames a second
+    if (repaintPending && events.length && events[0].type === EV.SERIAL) {
+      const now = performance.now(), left = 16 - (now - lastSerialPaint);
+      if (left > 1) {
+        if (!frameTimer) { frameTimer = true; vm.setTimer(() => { frameTimer = false; wakeEvents(); }, left); }
+        return 0;
+      }
+      lastSerialPaint = now;
+    }
+    // A pending repaint goes before callSerially() work (MIDP: "after the current repaint cycle").
+    // Games that re-post themselves with callSerially every frame would otherwise never be painted.
+    if (events.length && !(repaintPending && events[0].type === EV.SERIAL)) {
       const e = events.shift();
       args[0] = e.a; args[1] = e.b;
       lastEventObj = e.o;

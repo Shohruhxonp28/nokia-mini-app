@@ -72,6 +72,20 @@ async function migrate() {
       status_chat_id bigint, status_message_id int,
       created_at timestamptz not null default now(), finished_at timestamptz
     );
+    alter table users add column if not exists ref_by bigint;
+    alter table users add column if not exists ref_confirmed_at timestamptz;
+    create index if not exists users_ref_by on users (ref_by) where ref_by is not null;
+    create table if not exists playtime (
+      user_id bigint not null, game text not null, day date not null,
+      seconds int not null default 0,
+      primary key (user_id, game, day)
+    );
+    create index if not exists playtime_day on playtime (day);
+    create table if not exists game_errors (
+      game text not null, error text not null,
+      count int not null default 1, last_at timestamptz not null default now(),
+      primary key (game, error)
+    );
   `);
 }
 
@@ -87,6 +101,45 @@ export async function touchUser(u) {
     [u.id, u.first_name || null, u.last_name || null, u.username || null]);
   return false;
 }
+// ---------------------------------------------------------------- referrals
+export const setReferrer = (id, refBy) => q('update users set ref_by = $2 where id = $1 and ref_by is null and id <> $2', [id, refBy]);
+// The friend opened the games and is in every mandatory channel: the invitation counts now. Returns the inviter's id once.
+export async function confirmReferral(id) {
+  const r = await one('update users set ref_confirmed_at = now() where id = $1 and ref_by is not null and ref_confirmed_at is null returning ref_by', [id]);
+  return r ? r.ref_by : null;
+}
+export const referralCount = async (id) => (await one('select count(*) n from users where ref_by = $1 and ref_confirmed_at is not null', [id])).n;
+
+// ---------------------------------------------------------------- playtime, points and ranking
+const TODAY = `(now() at time zone 'Asia/Tashkent')::date`;
+export const POINTS_PER_MINUTE = 1, POINTS_PER_FRIEND = 20;
+export const addPlaytime = (id, game, seconds) => q(
+  `insert into playtime (user_id, game, day, seconds) values ($1, $2, ${TODAY}, $3)
+   on conflict (user_id, game, day) do update set seconds = playtime.seconds + excluded.seconds`, [id, game, seconds]);
+
+// Ranking of everyone with points; week = the last 7 days, otherwise all time.
+const ranking = (week) => `
+  with p as (select user_id, sum(seconds) seconds from playtime ${week ? `where day > ${TODAY} - 7` : ''} group by user_id),
+  r as (select ref_by, count(*) friends from users
+    where ref_confirmed_at is not null ${week ? `and (ref_confirmed_at at time zone 'Asia/Tashkent')::date > ${TODAY} - 7` : ''} group by ref_by),
+  s as (select u.id, u.first_name, coalesce(p.seconds, 0) seconds, coalesce(r.friends, 0) friends,
+    coalesce(p.seconds, 0) / 60 * ${POINTS_PER_MINUTE} + coalesce(r.friends, 0) * ${POINTS_PER_FRIEND} points
+    from users u left join p on p.user_id = u.id left join r on r.ref_by = u.id),
+  ranked as (select *, rank() over (order by points desc) as rank from s where points > 0)`;
+export const topPlayers = (week, limit = 50) => all(`${ranking(week)} select * from ranked order by rank, seconds desc, id limit $1`, [limit]);
+export const playerRank = (id, week) => one(`${ranking(week)} select * from ranked where id = $1`, [id]);
+export const playerTotals = (id) => one('select coalesce(sum(seconds), 0) seconds, count(distinct game) games from playtime where user_id = $1', [id]);
+export const favouriteGames = (id) => all('select game, sum(seconds) seconds from playtime where user_id = $1 group by game order by 2 desc limit 3', [id]);
+
+// ---------------------------------------------------------------- games that did not start
+export const addGameError = (game, error) => q(
+  `insert into game_errors (game, error) values ($1, $2)
+   on conflict (game, error) do update set count = game_errors.count + 1, last_at = now()`, [game, error]);
+export const listGameErrors = () => all(
+  `select e.game, coalesce(g.name, e.game) as name, e.error, e.count from game_errors e
+   left join games g on e.game = 'db-' || g.id order by e.count desc, e.last_at desc limit 25`);
+export const clearGameErrors = () => q('delete from game_errors');
+
 export const setBlocked = (id, blocked) => q('update users set blocked = $2 where id = $1', [id, blocked]);
 export const userCount = async () => +(await one('select count(*) n from users')).n;
 
@@ -97,6 +150,7 @@ export async function stats() {
     count(*) filter (where blocked) as blocked,
     count(*) filter (where joined_at > now() - interval '1 day') as new_day,
     count(*) filter (where joined_at > now() - interval '7 days') as new_week,
+    count(*) filter (where ref_confirmed_at is not null) as referred,
     count(*) filter (where last_seen > now() - interval '1 day') as seen_day
     from users`);
 }

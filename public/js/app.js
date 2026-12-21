@@ -274,9 +274,132 @@ function showView(name) {
   $('#library').hidden = name !== 'library';
   $('#player').hidden = name !== 'player';
   $('#gate').hidden = name !== 'gate';
+  $('#top').hidden = name !== 'top';
+  $('#profile').hidden = name !== 'profile';
+  $('#tabs').hidden = !TABS.includes(name);
+  for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === name);
   if (tg) tgCall(() => (name === 'player' ? tg.BackButton.show() : tg.BackButton.hide()));
   if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast('6.2')) tgCall(() => (name === 'player' ? tg.enableClosingConfirmation() : tg.disableClosingConfirmation()));
 }
+
+// ------------------------------------------------------ ranking and profile
+const TABS = ['library', 'top', 'profile'];
+for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => {
+  showView(b.dataset.tab);
+  if (b.dataset.tab === 'top') showTop(); else if (b.dataset.tab === 'profile') showProfile();
+});
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+async function getPlayerData(url) {
+  const r = await fetch(url, { headers: authHeaders(), cache: 'no-store' });
+  if (r.status === 401 || r.status === 404) throw new Error('Bu bo\'lim faqat Telegram ichida, bot orqali ochilganda ishlaydi.');
+  if (!r.ok) throw new Error('Ma\'lumot yuklanmadi. Birozdan keyin qayta urining.');
+  return r.json();
+}
+const playedTime = (sec) => { const m = Math.floor(sec / 60); return m < 60 ? `${m} daq` : `${Math.floor(m / 60)} soat ${m % 60} daq`; };
+const spinner = () => { const d = el('div', 'empty'); d.appendChild(el('div', 'spinner')); return d; };
+
+let topPeriod = 'week';
+async function showTop() {
+  const period = topPeriod, box = $('#top-list');
+  $('#top-week').classList.toggle('on', period === 'week');
+  $('#top-all').classList.toggle('on', period === 'all');
+  box.replaceChildren(spinner());
+  let d;
+  try { d = await getPlayerData('api/top?period=' + period); } catch (e) { if (period === topPeriod) box.replaceChildren(el('p', 'empty', e.message)); return; }
+  if (period !== topPeriod) return;
+  const row = (p) => {
+    const r = el('div', 'rank-row' + (p.me ? ' me' : ''));
+    const who = el('div', 'who');
+    who.append(el('b', '', p.name + (p.me ? ' (siz)' : '')), el('small', '', `${playedTime(p.minutes * 60)} o'yin · ${p.friends} do'st`));
+    r.append(el('div', 'pos', ['🥇', '🥈', '🥉'][p.rank - 1] || String(p.rank)), who, el('div', 'pts', `${p.points} ball`));
+    return r;
+  };
+  box.replaceChildren();
+  if (!d.top.length) box.appendChild(el('p', 'empty', 'Hali hech kim ball to\'plamadi. O\'ynang va birinchi bo\'ling!'));
+  for (const p of d.top) box.appendChild(row(p));
+  if (d.me && !d.top.some(p => p.me)) { box.appendChild(el('p', 'rank-gap', '…')); box.appendChild(row(d.me)); }
+}
+$('#top-week').addEventListener('click', () => { topPeriod = 'week'; showTop(); });
+$('#top-all').addEventListener('click', () => { topPeriod = 'all'; showTop(); });
+
+async function copyText(s) {
+  try { await navigator.clipboard.writeText(s); return true; } catch (e) { /* older WebView */ }
+  const t = el('textarea'); t.value = s; document.body.appendChild(t); t.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { /* unsupported */ }
+  t.remove();
+  return ok;
+}
+
+async function showProfile() {
+  const box = $('#profile-body');
+  box.replaceChildren(spinner());
+  let d;
+  try { d = await getPlayerData('api/profile'); } catch (e) { box.replaceChildren(el('p', 'empty', e.message)); return; }
+  const head = el('div', 'prof-head');
+  const ava = el('div', 'avatar', (d.name || '?').trim().charAt(0).toUpperCase());
+  const photo = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.photo_url;
+  if (photo) { const i = el('img'); i.alt = ''; i.onload = () => ava.replaceChildren(i); i.src = photo; }
+  const id = el('div', 'who');
+  const since = d.joined ? new Date(d.joined).toLocaleDateString('ru-RU') + ' dan beri' : '';
+  id.append(el('h2', '', d.name || 'O\'yinchi'), el('small', '', [d.username && '@' + d.username, since].filter(Boolean).join(' · ')));
+  head.append(ava, id);
+
+  const tiles = el('div', 'tiles');
+  for (const [v, k] of [[d.rank ? d.rank + '-o\'rin' : '—', 'Umumiy reyting'], [d.points, 'Ball'], [playedTime(d.seconds), 'O\'ynalgan vaqt'], [d.friends, 'Taklif qilingan do\'st']]) {
+    const t = el('div', 'tile'); t.append(el('b', '', String(v)), el('small', '', k)); tiles.appendChild(t);
+  }
+
+  const inv = el('div', 'card');
+  const share = el('button', 'pill-btn', '📤 Do\'stlarga yuborish'), copy = el('button', 'pill-btn alt', 'Nusxa olish');
+  share.addEventListener('click', () => {
+    const u = `https://t.me/share/url?url=${encodeURIComponent(d.link)}&text=${encodeURIComponent('🎮 Eski Nokia o\'yinlarini Telegram\'da o\'ynaymiz!')}`;
+    if (tg && tg.openTelegramLink) tgCall(() => tg.openTelegramLink(u)); else window.open(u, '_blank');
+  });
+  copy.addEventListener('click', async () => toast(await copyText(d.link) ? 'Havola nusxalandi' : 'Nusxa olib bo\'lmadi', false));
+  const btns = el('div', 'btns'); btns.append(share, copy);
+  inv.append(el('b', '', '👥 Do\'stlarni taklif qiling'),
+    el('p', '', `Har bir yangi do'st uchun ${d.perFriend} ball, har daqiqa o'yin uchun ${d.perMinute} ball.`), el('div', 'link', d.link), btns);
+
+  box.replaceChildren(head, tiles, inv);
+  const fav = d.favourites.map(f => ({ g: catalog.find(x => x.id === f.game), s: f.seconds })).filter(f => f.g);
+  if (fav.length) {
+    const c = el('div', 'card');
+    c.appendChild(el('b', '', '🎮 Ko\'p o\'ynaganlaringiz'));
+    for (const f of fav) { const b = el('button', 'fav'); b.append(el('span', '', f.g.name), el('small', '', playedTime(f.s))); b.addEventListener('click', () => launch(f.g.id)); c.appendChild(b); }
+    box.appendChild(c);
+  }
+}
+
+// Play time for the ranking: counted only while the game is visible and the player is active.
+const play = { game: null, ms: 0, last: 0, input: 0 };
+const IDLE_MS = 120000, REPORT_MS = 120000;
+function postPlay(path, data) {
+  if (!initData()) return;
+  fetch(path, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(data) }).catch(() => {});
+}
+function countPlayTime() {
+  const now = Date.now();
+  if (play.game && !document.hidden && now - play.input < IDLE_MS) play.ms += Math.min(now - play.last, 5000);
+  play.last = now;
+}
+function reportPlayTime() {
+  countPlayTime();
+  const seconds = Math.floor(play.ms / 1000);
+  if (!play.game || seconds < 1) return;
+  play.ms -= seconds * 1000;
+  postPlay('api/play', { game: play.game, seconds });
+}
+function startPlay(id) { play.game = id; play.ms = 0; play.last = play.input = Date.now(); postPlay('api/play', { game: id, start: true }); }
+function stopPlay() { reportPlayTime(); play.game = null; }
+setInterval(() => { if (!play.game) return; countPlayTime(); if (play.ms >= REPORT_MS) reportPlayTime(); }, 2000);
+for (const ev of ['pointerdown', 'pointermove', 'keydown']) window.addEventListener(ev, () => { play.input = Date.now(); }, { capture: true, passive: true });
 
 const KEYPAD_MODES = { full: 'To\'liq', compact: 'Ixcham', minimal: 'Faqat strelkalar (katta ekran)', hidden: 'Yashirilgan (faqat ekranga teginish)' };
 function applyKeypadMode() {
@@ -324,6 +447,7 @@ window.addEventListener('resize', layout);
 if (tg) tgCall(() => tg.onEvent('viewportChanged', layout));
 
 async function launch(id, midletIndex, temp) {
+  stopPlay();
   if (emu) { emu.destroy(); emu = null; }
   const g = temp || catalog.find(x => x.id === id);
   if (!g) return;
@@ -362,7 +486,11 @@ async function launch(id, midletIndex, temp) {
       onSoftKeys: (l, r) => { $('#sk-left').textContent = l; $('#sk-right').textContent = r; },
       onMenu: (labels, pick) => openSheet('Menyu', (c) => labels.forEach((lb, i) => sheetItem(c, lb, () => pick(i)))),
       onExit: () => exitGame(true),
-      onError: (msg) => showError(msg),
+      onError: (msg, info) => {
+        const threeD = info && info.needs3d;
+        if (!temp) postPlay('api/report', { game: g.id, error: (threeD ? '3D (M3G) kerak: ' : '') + msg });
+        showError(threeD ? 'Bu 3D o\'yin. Emulyator 3D o\'yinlarni (M3G) hali qo\'llamaydi.' : msg, threeD);
+      },
       onVibrate: (ms) => {
         if (!settings.haptics) return;
         if (tg && tg.HapticFeedback && tg.isVersionAtLeast && tg.isVersionAtLeast('6.1')) tgCall(() => tg.HapticFeedback.impactOccurred(ms > 200 ? 'heavy' : 'medium'));
@@ -373,22 +501,23 @@ async function launch(id, midletIndex, temp) {
     layout();
     if (!settings.touchHint) { settings.touchHint = true; saveSettings(); toast('Ekranni suring — strelka, bosing — OK, pastki burchaklar — soft tugmalar. Klaviatura: ⋮ → Klaviatura'); }
     await emu.start(info, midletIndex || 0);
-    if (!temp) { prefOf(g).last = Date.now(); savePrefs(); }
+    if (!temp) { prefOf(g).last = Date.now(); savePrefs(); startPlay(g.id); }
   } catch (e) {
     if (e && e.handled) return;
     if (e && e.access) { exitGame(); toast(e.message, true); return; }
     console.error(e);
+    if (!temp && !(e instanceof TypeError && /fetch|network|load failed/i.test(e.message))) postPlay('api/report', { game: g.id, error: e && e.message ? e.message : String(e) });
     showError(e && e.message ? e.message : String(e));
   } finally {
     $('#loading').hidden = true;
   }
 }
 
-function showError(msg) {
+function showError(msg, final) {
   openSheet('O\'yinda xatolik', (c) => {
     const p = document.createElement('div');
     p.className = 'error-box';
-    p.textContent = msg + '\n\nBu o\'yin emulyatorda hali to\'liq qo\'llab-quvvatlanmasligi mumkin. Ekran o\'lchamini o\'zgartirib ko\'ring.';
+    p.textContent = final ? msg : msg + '\n\nBu o\'yin emulyatorda hali to\'liq qo\'llab-quvvatlanmasligi mumkin. Ekran o\'lchamini o\'zgartirib ko\'ring.';
     c.appendChild(p);
     sheetItem(c, 'Jurnalni ko\'rish', showLog);
     sheetItem(c, 'Qayta boshlash', () => currentGame && launch(currentGame.id));
@@ -407,6 +536,7 @@ function showLog() {
 }
 
 function exitGame(fromGame) {
+  stopPlay();
   if (emu) { emu.destroy(); emu = null; }
   closeSheet();
   showView('library');
@@ -599,9 +729,9 @@ window.addEventListener('keyup', (e) => {
 
 document.addEventListener('visibilitychange', () => {
   if (!emu) return;
-  if (document.hidden) { emu.pause(); if (emu.opts.rms) emu.opts.rms.flush(); } else emu.resume();
+  if (document.hidden) { reportPlayTime(); emu.pause(); if (emu.opts.rms) emu.opts.rms.flush(); } else emu.resume();
 });
-window.addEventListener('pagehide', () => { if (emu) emu.destroy(); });
+window.addEventListener('pagehide', () => { stopPlay(); if (emu) emu.destroy(); });
 
 // -------------------------------------------------------- mandatory channels
 // Asks the server who the user is and which channels they still have to join.

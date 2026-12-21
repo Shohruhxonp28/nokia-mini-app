@@ -70,7 +70,7 @@ export async function inspectGame(jarBytes, jadText) {
     const v = attrs.get('MIDlet-' + i);
     if (!v) break;
     const parts = v.split(',').map(s => s.trim());
-    midlets.push({ name: parts[0] || 'MIDlet', icon: parts[1] || '', cls: parts[2] || '' });
+    midlets.push({ name: parts[0] || 'MIDlet', icon: parts[1] || '', cls: parts.length > 2 ? parts[parts.length - 1] : '' });
   }
   if (!midlets.length) {
     // no manifest entry: guess a class that extends MIDlet (look for the string in class files)
@@ -228,6 +228,7 @@ export class Emulator {
     this.mainThread = vm.newThread('main');
     this.running = true;
     vm.startThread(this.mainThread, startM, [m.cls], midletClass);
+    this.watchStart();
   }
 
   properties() {
@@ -288,8 +289,34 @@ export class Emulator {
     if (!err) return;
     const msg = err.cls ? this.vm.throwableToString(err) : String(err && err.message || err);
     if (t === this.mainThread || !(err.cls)) {
-      if (this.opts.onError) this.opts.onError(msg);
+      this.fail(msg);
+      return;
     }
+    // A game thread died. Many games go on without it, so only report it when the screen stops too.
+    const frames = this.framesPresented || 0;
+    setTimeout(() => {
+      if (this.running && !this.vm.paused && (this.framesPresented || 0) === frames && (!this.current || this.isCanvas(this.current))) this.fail(msg);
+    }, 4000);
+  }
+
+  // Reports a game that cannot run, once, with the real reason when it is a missing 3D engine.
+  fail(msg) {
+    if (this.failed) return;
+    this.failed = true;
+    const missing = [...this.vm.missing];
+    const m3d = missing.some(n => /^(javax\/microedition\/m3g|com\/mascotcapsule|com\/jblend\/graphics\/j3d)\//.test(n));
+    if (this.opts.onError) this.opts.onError(msg, { needs3d: m3d, missing });
+  }
+
+  // A game that has drawn nothing for a long time is stuck: say so instead of leaving a black screen.
+  watchStart() {
+    let waited = 0;
+    this.startWatch = setInterval(() => {
+      if (!this.running || this.framesPresented || (this.current && !this.isCanvas(this.current))) { clearInterval(this.startWatch); return; }
+      if (this.vm.paused) return;
+      waited += 1;
+      if (waited >= 30) { clearInterval(this.startWatch); this.fail('O\'yin 30 soniyada ekranga hech narsa chizmadi'); }
+    }, 1000);
   }
 
   // ------------------------------------------------------------ input
@@ -321,12 +348,15 @@ export class Emulator {
 
   releaseAllKeys() { for (const k of [...this.heldKeys.keys()]) this.keyUp(k); }
 
-  // true when the game's own Canvas subclass handles touch (overrides pointerPressed/Released)
+  // true when the game's own Canvas subclass handles touch (overrides pointerPressed/Released with real code)
   wantsPointer() {
     const d = this.current;
     if (!this.running || !this.isCanvas(d)) return false;
     for (let c = d.cls; c && c !== this.canvasClass; c = c.super) {
-      if (c.methods.has('pointerPressed(II)V') || c.methods.has('pointerReleased(II)V')) return true;
+      for (const k of ['pointerPressed(II)V', 'pointerReleased(II)V']) {
+        const m = c.methods.get(k);
+        if (m && m.code && m.code.length > 1) return true; // a lone "return" is an empty override
+      }
     }
     return false;
   }

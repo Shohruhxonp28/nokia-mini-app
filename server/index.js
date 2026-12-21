@@ -88,11 +88,18 @@ async function handleApi(req, res, pathname) {
     await bot.registerUser(u).catch(e => console.warn('register:', e.message));
     if (new URL(req.url, 'http://x').searchParams.has('fresh')) forgetSubscription(u.id); // «Tekshirish» button
     const missing = await missingChannels(api, u.id, ADMINS);
+    if (!missing.length) await bot.confirmReferral(u).catch(e => console.warn('referral:', e.message));
     return sendJson(res, 200, {
       server: true, user: { id: u.id, first_name: u.first_name }, admin: ADMINS.has(u.id),
       bot: bot.me && bot.me.username,
       missing: missing.map(c => ({ title: c.title, url: channelUrl(c) })),
     });
+  }
+
+  if (ready && ['/api/play', '/api/report', '/api/top', '/api/profile'].includes(pathname)) {
+    const u = tgUser(req);
+    if (!u) return sendJson(res, 401, { error: 'telegram', message: 'Telegram ichida oching' });
+    return handlePlayer(req, res, pathname, u);
   }
 
   if (pathname === '/api/catalog') {
@@ -128,11 +135,64 @@ async function handleApi(req, res, pathname) {
       return res.end(Buffer.from(b));
     }
     const b = await files.get(g.file_id, () => api.download(g.file_id));
-    db.countPlay(g.id).catch(() => {});
     res.writeHead(200, { 'Content-Type': 'application/java-archive', 'Content-Length': b.length, 'Cache-Control': 'private, max-age=604800' });
     return res.end(Buffer.from(b));
   }
   return sendJson(res, 404, { error: 'not found' });
+}
+
+// ------------------------------------------------------------------ player: playtime, ranking, profile
+const lastPing = new Map(); // userId -> time of the last playtime report
+
+// The catalog entry behind a game id sent by the app, or null.
+async function knownGame(id) {
+  const m = /^db-(\d{1,9})$/.exec(id);
+  if (m) return db.gameById(+m[1]);
+  return staticCatalog().find(g => g.id === id) || null;
+}
+
+async function handlePlayer(req, res, pathname, u) {
+  if (pathname === '/api/top') {
+    const week = new URL(req.url, 'http://x').searchParams.get('period') !== 'all';
+    const [top, me] = await Promise.all([db.topPlayers(week), db.playerRank(u.id, week)]);
+    const row = (p) => ({ rank: p.rank, name: p.first_name || 'O\'yinchi', points: p.points, minutes: Math.floor(p.seconds / 60), friends: p.friends, me: p.id === u.id });
+    return sendJson(res, 200, { top: top.map(row), me: me ? row(me) : null });
+  }
+  if (pathname === '/api/profile') {
+    const [user, rank, totals, friends, fav] = await Promise.all([
+      db.userById(u.id), db.playerRank(u.id, false), db.playerTotals(u.id), db.referralCount(u.id), db.favouriteGames(u.id)]);
+    return sendJson(res, 200, {
+      name: [u.first_name, u.last_name].filter(Boolean).join(' '), username: u.username || null, joined: user && user.joined_at,
+      rank: rank ? rank.rank : null, points: rank ? rank.points : 0, seconds: totals.seconds, games: totals.games, friends,
+      favourites: fav, link: bot.refLink(u.id), perFriend: db.POINTS_PER_FRIEND, perMinute: db.POINTS_PER_MINUTE,
+    });
+  }
+  if (req.method !== 'POST') return sendJson(res, 405, { error: 'method' });
+  let body;
+  try { body = JSON.parse(await readBody(req, 8192)); } catch (e) { return sendJson(res, 400, { error: 'bad request' }); }
+  const game = await knownGame(String(body && body.game || '').slice(0, 64));
+  if (!game) return sendJson(res, 404, { error: 'not found' });
+  const id = String(body.game);
+
+  if (pathname === '/api/report') {
+    const error = String(body.error || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (error) await db.addGameError(id, error);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // /api/play: { start: true } when a game opens, then { seconds } while it is played.
+  // Never credit more than the time that really passed since this player's last report.
+  const now = Date.now(), last = lastPing.get(u.id);
+  lastPing.set(u.id, now);
+  if (lastPing.size > 50000) lastPing.clear();
+  if (body.start === true) {
+    if (/^db-/.test(id)) await db.countPlay(+id.slice(3));
+    return sendJson(res, 200, { ok: true });
+  }
+  const passed = last ? (now - last) / 1000 + 2 : 120; // no entry: the server restarted meanwhile
+  const seconds = Math.floor(Math.min(Number(body.seconds) || 0, passed, 180));
+  if (seconds > 0) await db.addPlaytime(u.id, id, seconds);
+  return sendJson(res, 200, { ok: true, seconds: Math.max(0, seconds) });
 }
 
 // ------------------------------------------------------------------ server

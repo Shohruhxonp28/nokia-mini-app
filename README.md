@@ -24,6 +24,8 @@ O'yin natijalari (RMS) qurilmada va foydalanuvchining Telegram hisobida (CloudSt
 - **Telegram bilan integratsiya:** Orqaga tugmasi, tebranish (HapticFeedback), xavfsiz hudud (safe area) va mavzu ranglari.
 - **O'yin sozlamalari:** har bir o'yin uchun ekran o'lchamini tanlash mumkin (128×128 … 360×640). Tanlov shu qurilmada eslab qolinadi.
 - **Klaviatura rejimlari:** to'liq, ixcham, faqat strelkalar (eng katta ekran) va yashirin (faqat ekranga teginish).
+- **Reyting va profil:** 1 daqiqa o'yin = 1 ball, taklif qilingan har bir yangi do'st = 20 ball. Haftalik va umumiy reyting. Botda: `/taklif`, `/reyting`.
+- **Ochilmagan o'yinlar:** ilova xatoni serverga yuboradi, admin uni «Statistika» → «Ochilmagan o'yinlar» da ko'radi. 3D (M3G) o'yinlar hali qo'llanmaydi.
 - **Demo o'yin:** "Ilon" ilova bilan birga keladi (`demo/src`, `public/games/ilon.jar`).
 
 ## Admin panel (bot)
