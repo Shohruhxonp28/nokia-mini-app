@@ -22,6 +22,7 @@ O'yin natijalari (RMS) qurilmada va foydalanuvchining Telegram hisobida (CloudSt
   - sensorli ekran: o'yin teginishni tushunsa, teginish to'g'ridan-to'g'ri o'yinga boradi. Tushunmasa, surish strelka, bosish OK, pastki burchaklar soft-tugma bo'ladi. Ilova buni o'yin javobiga qarab o'zi aniqlaydi (⋮ → «Ekranga teginish» orqali qo'lda ham tanlash mumkin);
   - telefonni qiyalatish (akselerometr, JSR-256) — uni so'raydigan poyga o'yinlarida. Sensor bo'lmasa, uning o'rnini strelkalar bosadi;
   - kompyuter klaviaturasi.
+- **Ekranni burish (⟳):** yonbosh chizilgan o'yinlar (masalan, Plants vs Zombies) uchun. Teginish va strelkalar ham birga buriladi, tanlov har bir o'yin uchun saqlanadi.
 - **Telegram bilan integratsiya:** Orqaga tugmasi, tebranish (HapticFeedback), xavfsiz hudud (safe area) va mavzu ranglari.
 - **O'yin sozlamalari:** har bir o'yin uchun ekran o'lchamini tanlash mumkin (128×128 … 360×640). Tanlov shu qurilmada eslab qolinadi.
 - **Klaviatura rejimlari:** to'liq, ixcham, faqat strelkalar (eng katta ekran) va yashirin (faqat ekranga teginish).

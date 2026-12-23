@@ -435,10 +435,32 @@ function keypadMenu() {
   });
 }
 
+// Some games draw everything sideways, for a phone held on its side. The screen can be turned here instead
+// (0, -90 or 90 degrees, kept per game); touches and arrows are turned with it.
+const turnOf = (g) => (g && prefs[g.id] && prefs[g.id].turn) || 0;
+let turn = 0;
+const ARROWS = [KEY.UP, KEY.RIGHT, KEY.DOWN, KEY.LEFT]; // clockwise
+function turnKey(code) {
+  const i = ARROWS.indexOf(code);
+  // lists and forms are not turned, see layout()
+  return i < 0 || !turn || !emu.isCanvas(emu.current) ? code : ARROWS[(i + (turn < 0 ? 1 : 3)) % 4];
+}
+function setTurn(t) {
+  turn = t;
+  $('#btn-turn').classList.toggle('on', !!t);
+  layout();
+}
+$('#btn-turn').addEventListener('click', () => {
+  if (!emu || !currentGame) return;
+  for (const code of [...downKeys.keys()]) keyUp(code);
+  setTurn(turn === 0 ? -90 : turn < 0 ? 90 : 0);
+  if (catalog.includes(currentGame)) { prefOf(currentGame).turn = turn; savePrefs(); }
+});
+
 function layout() {
   if (!emu) return;
   const area = $('#screen-area');
-  const W = emu.width, H = emu.height;
+  const W = turn ? emu.height : emu.width, H = turn ? emu.width : emu.height;
   // the 9px padding of #screen-area holds the 7px bezel drawn around the screen
   const cs = getComputedStyle(area);
   const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight), padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
@@ -448,10 +470,16 @@ function layout() {
   // snap to a whole multiple only when that costs almost nothing, so pixels stay even
   if (s >= 1) { const f = Math.floor(s); if (f / s > 0.93) s = f; }
   s = Math.max(0.5, s);
-  const c = $('#lcd');
-  c.style.width = Math.floor(W * s) + 'px';
-  c.style.height = Math.floor(H * s) + 'px';
-  $('#lcd-frame').style.width = Math.floor(W * s) + 'px';
+  const c = $('#lcd'), fw = Math.floor(W * s), fh = Math.floor(H * s);
+  const cw = turn ? fh : fw, ch = turn ? fw : fh;
+  c.style.width = cw + 'px';
+  c.style.height = ch + 'px';
+  // the canvas is turned around its centre inside the frame; the overlay with lists and forms stays upright
+  c.style.left = (fw - cw) / 2 + 'px';
+  c.style.top = (fh - ch) / 2 + 'px';
+  c.style.transform = turn ? `rotate(${turn}deg)` : '';
+  $('#lcd-frame').style.width = fw + 'px';
+  $('#lcd-frame').style.height = fh + 'px';
   $('.softbar').style.width = Math.floor(W * s) + 'px';
 }
 window.addEventListener('resize', layout);
@@ -511,7 +539,7 @@ async function launch(id, midletIndex, temp) {
       onOpenUrl: (url) => { if (/^https?:/i.test(url)) { if (tg) tgCall(() => tg.openLink(url)); else window.open(url, '_blank'); } },
     });
     judge = new InputJudge($('#lcd'), tapKey, () => emu && emu.current);
-    layout();
+    setTurn(turnOf(temp ? null : g));
     if (!settings.touchHint) { settings.touchHint = true; saveSettings(); toast('Ekranni suring — strelka, bosing — OK, pastki burchaklar — soft tugmalar. Klaviatura: ⋮ → Klaviatura'); }
     await emu.start(info, midletIndex || 0);
     if (!temp) { prefOf(g).last = Date.now(); savePrefs(); startPlay(g.id); }
@@ -576,11 +604,11 @@ $('#btn-menu').addEventListener('click', () => {
 });
 
 // Every key goes to the game through here: the judge may turn arrows into numbers (touch.js).
-const downKeys = new Map(); // pressed key -> { real: key the game got, before: picture at that moment }
+const downKeys = new Map(); // pressed key -> { key: after turning the screen, real: key the game got, before: picture at that moment }
 function keyDown(code) {
   if (!emu) return;
-  const real = judge ? judge.map(code) : code;
-  downKeys.set(code, { real, before: judge && !downKeys.size && emu.isCanvas(emu.current) ? judge.begin() : null });
+  const key = turnKey(code), real = judge ? judge.map(key) : key;
+  downKeys.set(code, { key, real, before: judge && !downKeys.size && emu.isCanvas(emu.current) ? judge.begin() : null });
   emu.keyDown(real);
 }
 function keyUp(code) {
@@ -589,7 +617,7 @@ function keyUp(code) {
   downKeys.delete(code);
   if (!emu) return;
   emu.keyUp(k.real);
-  if (k.before && judge) judge.keyDone(k.before, code);
+  if (k.before && judge) judge.keyDone(k.before, k.key);
 }
 
 // keypad (multi-touch)
@@ -617,10 +645,12 @@ for (const k of document.querySelectorAll('.key[data-key]')) {
 
 // touch screen
 const lcd = $('#lcd');
-const toGame = (e) => {
-  const r = lcd.getBoundingClientRect();
-  return [(e.clientX - r.left) * emu.width / r.width, (e.clientY - r.top) * emu.height / r.height];
+// place of a touch on the game's own screen, 0..1
+const place = (e) => {
+  const r = lcd.getBoundingClientRect(), u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
+  return turn < 0 ? [1 - v, u] : turn > 0 ? [v, 1 - u] : [u, v];
 };
+const toGame = (e) => { const [x, y] = place(e); return [x * emu.width, y * emu.height]; };
 // Two ways to use the screen:
 //  - pointer: touches go to the game as-is (for games made for touch phones);
 //  - gestures: touches become keys, so key-only games play without the keypad.
@@ -708,8 +738,7 @@ lcd.addEventListener('pointermove', (e) => {
   showRing(t);
 });
 function cornerKey(e) {
-  const r = lcd.getBoundingClientRect();
-  const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  const [fx, fy] = place(e);
   return fy > 0.8 && fx < 0.3 ? KEY.SOFT1 : fy > 0.8 && fx > 0.7 ? KEY.SOFT2 : KEY.FIRE;
 }
 // the key a finished touch stands for: a slide is an arrow, a tap is OK or a soft key
