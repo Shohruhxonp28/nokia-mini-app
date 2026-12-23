@@ -19,13 +19,15 @@ O'yin natijalari (RMS) qurilmada va foydalanuvchining Telegram hisobida (CloudSt
 - **Ovoz (MMAPI):** MIDI sintezatori, WAV/MP3, tone-sequence va Nokia ringtone (OTT).
 - **Boshqaruv:**
   - ekrandagi telefon klaviaturasi (multi-touch);
-  - sensorli ekran (pointer hodisalari);
+  - sensorli ekran: o'yin teginishni tushunsa, teginish to'g'ridan-to'g'ri o'yinga boradi. Tushunmasa, surish strelka, bosish OK, pastki burchaklar soft-tugma bo'ladi. Ilova buni o'yin javobiga qarab o'zi aniqlaydi (⋮ → «Ekranga teginish» orqali qo'lda ham tanlash mumkin);
+  - telefonni qiyalatish (akselerometr, JSR-256) — uni so'raydigan poyga o'yinlarida. Sensor bo'lmasa, uning o'rnini strelkalar bosadi;
   - kompyuter klaviaturasi.
 - **Telegram bilan integratsiya:** Orqaga tugmasi, tebranish (HapticFeedback), xavfsiz hudud (safe area) va mavzu ranglari.
 - **O'yin sozlamalari:** har bir o'yin uchun ekran o'lchamini tanlash mumkin (128×128 … 360×640). Tanlov shu qurilmada eslab qolinadi.
 - **Klaviatura rejimlari:** to'liq, ixcham, faqat strelkalar (eng katta ekran) va yashirin (faqat ekranga teginish).
 - **Reyting va profil:** 1 daqiqa o'yin = 1 ball, taklif qilingan har bir yangi do'st = 20 ball. Haftalik va umumiy reyting. Botda: `/taklif`, `/reyting`.
-- **Ochilmagan o'yinlar:** ilova xatoni serverga yuboradi, admin uni «Statistika» → «Ochilmagan o'yinlar» da ko'radi. 3D (M3G) o'yinlar hali qo'llanmaydi.
+- **Ochilmagan o'yinlar:** ilova xatoni serverga yuboradi, admin uni «Statistika» → «Ochilmagan o'yinlar» da ko'radi.
+- **3D o'yinlar:** M3G (JSR-184) o'yinlari WebGL orqali ishlaydi.
 - **Demo o'yin:** "Ilon" ilova bilan birga keladi (`demo/src`, `public/games/ilon.jar`).
 
 ## Admin panel (bot)
@@ -152,6 +154,10 @@ Agar o'yin noto'g'ri ko'rinsa yoki boshlanmasa, avval **ekran o'lchamini** o'zga
 | `public/js/emulator.js` | Emulyator: JAR o'qish, displey, soft-tugmalar, yuqori darajadagi ekranlar |
 | `public/js/vm/jvm.js` | JVM interpretatori va oqimlar rejalashtiruvchisi |
 | `public/js/vm/natives-*.js` | `java.lang` va MIDP native metodlari (Canvas2D grafika) |
+| `public/js/vm/m3g.js`, `m3g-gl.js` | 3D dvigatel: M3G (JSR-184) obyektlari, `.m3g` fayllar va WebGL chizish |
+| `public/js/vm/sensor.js`, `js/tilt.js` | Akselerometr (JSR-256) va telefon qiyaligini o'qish |
+| `public/js/vm/stubs.js` | Telefonning boshqa API'lari (Bluetooth, SMS, fayllar...): o'yin yuklanadi, xizmat esa "mavjud emas" deb javob beradi |
+| `public/js/touch.js` | O'yin nimaga javob berishini aniqlash: teginish, strelkalar yoki faqat raqamli tugmalar |
 | `public/js/audio.js` | WebAudio: MIDI sintez, tone, OTT |
 | `public/js/storage.js` | Saqlanishlar: IndexedDB + Telegram CloudStorage |
 | `public/games/` | O'yinlar (`.jar`/`.jad`), `catalog.json` va ikonkalar |
@@ -166,7 +172,7 @@ Agar o'yin noto'g'ri ko'rinsa yoki boshlanmasa, avval **ekran o'lchamini** o'zga
 
 ## Cheklovlar
 
-- **Qo'llab-quvvatlanmaydigan API'lar.** Tarmoq (`Connector` — HTTP/SMS), Bluetooth, M3G/JSR-184 (3D), JSR-75 (fayl tizimi) va kamera hozircha yo'q. Bularni ishlatadigan o'yinlar xato berishi yoki shu qismlarni o'tkazib yuborishi mumkin.
+- **Qo'llab-quvvatlanmaydigan API'lar.** Tarmoq (`Connector` — HTTP/SMS), Bluetooth, JSR-75 (fayl tizimi) va kamera yo'q: o'yin ularni so'rasa, "mavjud emas" degan javob oladi. Serverga ulanishni talab qiladigan onlayn o'yinlar shuning uchun boshlanmaydi. Boshqa 3D dvigatellar (Mascot Capsule) qo'llanmaydi.
 - **Ishlab chiqaruvchi API'lari.** Samsung, Sony Ericsson, Siemens va Motorola'ga xos API'lar yo'q. Faqat Nokia API'lari mavjud.
 - **Tezlik.** JVM interpretator rejimida ishlaydi. Oddiy 2D o'yinlar zamonaviy telefonda bemalol ishlaydi, juda og'ir o'yinlar sekinlashishi mumkin.
 - **Mualliflik huquqi.** Faqat o'zingizga tegishli yoki tarqatish ruxsat etilgan o'yin fayllaridan foydalaning. Ilova bilan hech qanday tijoriy o'yin birga kelmaydi.

@@ -1,5 +1,5 @@
 // Native methods for MIDP 2.0 (lcdui, lcdui.game, rms, media, midlet) and Nokia UI API.
-import { JObject, Async } from './jvm.js';
+import { JObject, Async, CallJava } from './jvm.js';
 
 export const EV = {
   KEY_PRESSED: 1, KEY_RELEASED: 2, KEY_REPEATED: 3, POINTER_PRESSED: 4, POINTER_RELEASED: 5, POINTER_DRAGGED: 6,
@@ -67,6 +67,15 @@ export function midpNatives(vm, host) {
       return EV.PAINT;
     }
     return 0;
+  }
+  // A phone needs 15-30 ms to put a frame on the screen, and many games rely on that as their only delay.
+  // Without it they would run at hundreds of frames a second (and drain the battery): allow 60, with short bursts.
+  let frameDue = 0;
+  function pace() {
+    const now = performance.now();
+    frameDue = Math.max(frameDue + 1000 / 60, now - 50);
+    const left = frameDue - now;
+    return left > 1 ? new Async(new Promise(r => vm.setTimer(r, left))) : undefined;
   }
   function wakeEvents() {
     if (eventWaiter) {
@@ -252,6 +261,13 @@ export function midpNatives(vm, host) {
     o.$canvas = canvas;
     return o;
   }
+  function blankImage(w, h) { // mutable and white
+    const c = host.createCanvas(w, h);
+    const ctx = c.$ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, h);
+    return newImage(c, true);
+  }
   function imgCanvas(img) { if (img === null) throw NPE(); return img.$canvas; }
   function pixelsOf(canvas) {
     // cached ARGB pixels of a canvas (invalidated by drawing)
@@ -345,7 +361,8 @@ export function midpNatives(vm, host) {
     // ---------------------------------------------------- MIDlet
     'javax/microedition/midlet/MIDlet.getAppProperty(Ljava/lang/String;)Ljava/lang/String;': (t, self, k) => {
       const v = host.appProperty(k);
-      return v === undefined ? null : v;
+      if (v !== undefined && v !== null) return v;
+      return k === 'URL-OPERATOR' || k === 'URL-SUPPORT' ? '0' : null; // Gameloft: normally in the .jad, read without a null check
     },
     'javax/microedition/midlet/MIDlet.exit0()V': (t) => { host.exit(); t.state = 'waiting'; },
     'javax/microedition/midlet/MIDlet.platformRequest0(Ljava/lang/String;)Z': (t, url) => { host.openUrl(url); return false; },
@@ -369,7 +386,7 @@ export function midpNatives(vm, host) {
       return new Async(new Promise(res => { eventWaiter = () => res(takeEvent(args)); }));
     },
     'javax/microedition/lcdui/Display.eventObject()Ljava/lang/Object;': () => lastEventObj,
-    'javax/microedition/lcdui/Display.flushScreen()V': () => host.present(host.screenCanvas),
+    'javax/microedition/lcdui/Display.flushScreen()V': () => { host.present(host.screenCanvas); return pace(); },
     'javax/microedition/lcdui/Display.paintDone()V': () => {
       if (repaintWaiters.length) { const w = repaintWaiters; repaintWaiters = []; for (const r of w) r(); }
     },
@@ -537,12 +554,7 @@ export function midpNatives(vm, host) {
     // ---------------------------------------------------- Image
     'javax/microedition/lcdui/Image.createImage(II)Ljavax/microedition/lcdui/Image;': (t, w, h) => {
       if (w <= 0 || h <= 0) throw IAE();
-      const c = host.createCanvas(w, h);
-      const ctx = c.getContext('2d');
-      c.$ctx = ctx;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      return newImage(c, true);
+      return blankImage(w, h);
     },
     'javax/microedition/lcdui/Image.createImage0(Ljava/lang/String;)Ljavax/microedition/lcdui/Image;': (t, name) => {
       const c = host.getImage(name);
@@ -595,6 +607,9 @@ export function midpNatives(vm, host) {
       }
     },
 
+    'javax/microedition/lcdui/Canvas.hasPointerEvents()Z': () => host.touch,
+    'javax/microedition/lcdui/Canvas.hasPointerMotionEvents()Z': () => host.touch,
+
     // ---------------------------------------------------- game
     'javax/microedition/lcdui/game/GameCanvas.getKeyStates0()I': (t, self) => {
       const ks = F(CANVAS, 'keyStates'), lk = F(CANVAS, 'latchedKeys');
@@ -604,6 +619,15 @@ export function midpNatives(vm, host) {
     },
     'javax/microedition/lcdui/game/GameCanvas.flush0(Ljavax/microedition/lcdui/Image;)V': (t, self, buf) => {
       if (host.isCurrent(self)) host.present(buf.$canvas);
+      return pace();
+    },
+    // The buffer has the size of the screen: some games override getWidth()/getHeight() with fields that are still 0 here.
+    'javax/microedition/lcdui/game/GameCanvas.<init>(Z)V': (t, self, suppress) => {
+      const GC = 'javax/microedition/lcdui/game/GameCanvas';
+      return new CallJava(vm.loadClass(CANVAS).methods.get('<init>()V'), [self], () => {
+        self.f[F(GC, 'suppress')] = suppress;
+        self.f[F(GC, 'buffer')] = blankImage(host.width, host.height);
+      });
     },
     'javax/microedition/lcdui/game/TiledLayer.paint0(Ljavax/microedition/lcdui/Graphics;Ljavax/microedition/lcdui/Image;IIIIIII[I[I)V':
       (t, g, img, x, y, cols, rows, cw, ch, tileCols, cells, anim) => {
@@ -758,6 +782,12 @@ export function midpNatives(vm, host) {
     },
 
     // ---------------------------------------------------- media
+    // Music files on the memory card do not exist here: such a player is silent instead of stopping the game.
+    'javax/microedition/media/Manager.createPlayer(Ljava/lang/String;)Ljavax/microedition/media/Player;': (t, locator) => {
+      if (locator === null || !/^(file|https?|rtsp):/i.test(locator)) return new CallJava(vm.loadClass('javax/microedition/media/Manager').methods.get('createPlayer(Ljava/lang/String;)Ljavax/microedition/media/Player;'), [locator]);
+      const c = vm.loadClass('javax/microedition/media/PlayerImpl'), o = new JObject(c);
+      return new CallJava(c.methods.get('<init>([BLjava/lang/String;)V'), [o, null, 'audio/midi'], () => o, c);
+    },
     'javax/microedition/media/Manager.playTone(III)V': (t, note, dur, vol) => host.audio.playTone(note, dur, vol),
     'javax/microedition/media/PlayerImpl.create0([BLjava/lang/String;)I': (t, data, type) => {
       const bytes = data === null ? null : new Uint8Array(data.buffer, data.byteOffset, data.length).slice();
@@ -789,6 +819,7 @@ export function midpNatives(vm, host) {
     resume: () => postEvent(EV.RESUME, 0, 0),
     field: (obj, cls, name) => obj.f[F(cls, name)],
     makeFont,
+    pixelsOf,
   };
   return { natives: n, api };
 }

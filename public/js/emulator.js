@@ -1,8 +1,12 @@
 // Runs one J2ME game: connects the JVM to a screen, keys, sound and storage.
-import { readZip, parseManifest } from './vm/zip.js';
+import { readZip, parseManifest, parseMidlets } from './vm/zip.js';
 import { JVM } from './vm/jvm.js';
 import { langNatives } from './vm/natives-lang.js';
 import { midpNatives, EV } from './vm/natives-midp.js';
+import { installM3G } from './vm/m3g.js';
+import { installStubs } from './vm/stubs.js';
+import { installSensor } from './vm/sensor.js';
+import { Tilt } from './tilt.js';
 import { AudioEngine } from './audio.js';
 
 let rtFilesPromise = null;
@@ -62,27 +66,10 @@ export async function decodeImageBytes(bytes) {
 // Reads a JAR (and optional JAD) and returns its description.
 export async function inspectGame(jarBytes, jadText) {
   const files = await readZip(jarBytes);
-  const mf = files.get('META-INF/MANIFEST.MF');
+  const mf = findFile(files, 'META-INF/MANIFEST.MF');
   const attrs = mf ? parseManifest(new TextDecoder().decode(mf)) : new Map();
   if (jadText) for (const [k, v] of parseManifest(jadText)) attrs.set(k, v);
-  const midlets = [];
-  for (let i = 1; i < 50; i++) {
-    const v = attrs.get('MIDlet-' + i);
-    if (!v) break;
-    const parts = v.split(',').map(s => s.trim());
-    midlets.push({ name: parts[0] || 'MIDlet', icon: parts[1] || '', cls: parts.length > 2 ? parts[parts.length - 1] : '' });
-  }
-  if (!midlets.length) {
-    // no manifest entry: guess a class that extends MIDlet (look for the string in class files)
-    for (const [name, data] of files) {
-      if (!name.endsWith('.class')) continue;
-      const s = new TextDecoder('latin1').decode(data);
-      if (s.includes('javax/microedition/midlet/MIDlet') && /startApp/.test(s)) {
-        midlets.push({ name: attrs.get('MIDlet-Name') || name.replace(/\.class$/, ''), icon: '', cls: name.replace(/\.class$/, '').replace(/\//g, '.') });
-        break;
-      }
-    }
-  }
+  const midlets = parseMidlets(attrs, files);
   const name = attrs.get('MIDlet-Name') || (midlets[0] && midlets[0].name) || 'O\'yin';
   let iconPath = attrs.get('MIDlet-Icon') || (midlets[0] && midlets[0].icon) || '';
   iconPath = iconPath.replace(/^\//, '');
@@ -168,6 +155,8 @@ export class Emulator {
     this.lcdCtx.fillRect(0, 0, this.width, this.height);
     this.screenCanvas = createCanvas(this.width, this.height);
     this.audio = opts.audio || new AudioEngine();
+    const held = (k) => (this.heldKeys.has(k) ? 1 : 0);
+    this.tilt = new Tilt(() => [held(KEY.RIGHT) - held(KEY.LEFT), held(KEY.DOWN) - held(KEY.UP)]);
     this.current = null;
     this.logLines = [];
     this.images = new Map();
@@ -213,6 +202,9 @@ export class Emulator {
       log: (s, e) => this.log(s, e),
     }));
     vm.registerNatives(midp.natives);
+    this.sensor = installSensor(vm, host);
+    installStubs(vm, this.sensor.connect);
+    this.m3g = installM3G(vm, host, midp.api.pixelsOf);
     vm.init();
     this.canvasClass = vm.loadClass('javax/microedition/lcdui/Canvas');
     this.screenClasses = {
@@ -256,6 +248,7 @@ export class Emulator {
       get height() { return self.height; },
       screenCanvas: this.screenCanvas,
       createCanvas,
+      get touch() { self.askedTouch = true; return self.opts.touch !== false; }, // what the game is told; taps are delivered either way
       present(c) {
         self.lcdCtx.drawImage(c, 0, 0);
         self.framesPresented = (self.framesPresented || 0) + 1;
@@ -264,6 +257,8 @@ export class Emulator {
       isCurrent(d) { return self.current === d; },
       commandsChanged(d) { if (d === self.current) self.updateSoftKeys(); },
       screenChanged(d) { if (d === self.current && !self.isCanvas(d)) self.renderScreen(); },
+      tilt: () => self.tilt.read(),
+      useTilt: () => self.tilt.start(),
       vibrate(ms) { if (ms > 0 && self.opts.onVibrate) self.opts.onVibrate(ms); },
       getImage(name) {
         name = name.replace(/^\/+/, '');
@@ -348,17 +343,11 @@ export class Emulator {
 
   releaseAllKeys() { for (const k of [...this.heldKeys.keys()]) this.keyUp(k); }
 
-  // true when the game's own Canvas subclass handles touch (overrides pointerPressed/Released with real code)
+  // true when the game's own Canvas subclass handles touch (overrides pointerPressed/Released with code that does something)
   wantsPointer() {
     const d = this.current;
     if (!this.running || !this.isCanvas(d)) return false;
-    for (let c = d.cls; c && c !== this.canvasClass; c = c.super) {
-      for (const k of ['pointerPressed(II)V', 'pointerReleased(II)V']) {
-        const m = c.methods.get(k);
-        if (m && m.code && m.code.length > 1) return true; // a lone "return" is an empty override
-      }
-    }
-    return false;
+    return ['pointerPressed(II)V', 'pointerReleased(II)V'].some(k => this.vm.hasEffect(this.vm.findVirtual(d.cls, k)));
   }
 
   pointer(type, x, y) {
@@ -636,6 +625,9 @@ export class Emulator {
     this.releaseAllKeys();
     if (this.opts.rms) this.opts.rms.flush();
     if (this.vm) this.vm.stop();
+    if (this.m3g) this.m3g.destroy();
+    if (this.sensor) this.sensor.destroy();
+    this.tilt.stop();
     this.audio.stopAll();
   }
 }

@@ -1,6 +1,7 @@
 // Telegram Mini App shell: game library, player screen and keypad.
 import { Emulator, inspectGame, RmsStore, KEY, loadRuntime } from './emulator.js';
 import { AudioEngine } from './audio.js';
+import { InputJudge } from './touch.js';
 import { saves, requestPersistence } from './storage.js';
 
 const $ = (s) => document.querySelector(s);
@@ -18,6 +19,12 @@ const audio = new AudioEngine();
 audio.setMuted(!settings.sound);
 
 let emu = null;
+let judge = null; // finds out which input the running game answers
+function stopEmu() {
+  downKeys.clear();
+  if (judge) { judge.stop(); judge = null; }
+  if (emu) { emu.destroy(); emu = null; }
+}
 let currentGame = null;
 
 // ------------------------------------------------------------------ Telegram
@@ -419,7 +426,11 @@ function touchMenu() {
 function keypadMenu() {
   openSheet('Klaviatura', (c) => {
     for (const [k, label] of Object.entries(KEYPAD_MODES)) {
-      sheetItem(c, label, () => { settings.keypad = k; saveSettings(); applyKeypadMode(); layout(); }, { sel: settings.keypad === k });
+      sheetItem(c, label, () => {
+        const was = settings.keypad;
+        settings.keypad = k; saveSettings(); applyKeypadMode(); layout();
+        if (emu && emu.askedTouch && (was === 'hidden') !== (k === 'hidden')) toast('Tugmalar ishlamasa, o\'yinni qayta boshlang: ⋮ → Qayta boshlash');
+      }, { sel: settings.keypad === k });
     }
   });
 }
@@ -448,7 +459,7 @@ if (tg) tgCall(() => tg.onEvent('viewportChanged', layout));
 
 async function launch(id, midletIndex, temp) {
   stopPlay();
-  if (emu) { emu.destroy(); emu = null; }
+  stopEmu();
   const g = temp || catalog.find(x => x.id === id);
   if (!g) return;
   currentGame = g;
@@ -483,13 +494,14 @@ async function launch(id, midletIndex, temp) {
       height: h,
       audio,
       rms,
+      touch: settings.keypad === 'hidden' && navigator.maxTouchPoints > 0, // some games ignore the keys when the phone has a touch screen
       onSoftKeys: (l, r) => { $('#sk-left').textContent = l; $('#sk-right').textContent = r; },
       onMenu: (labels, pick) => openSheet('Menyu', (c) => labels.forEach((lb, i) => sheetItem(c, lb, () => pick(i)))),
       onExit: () => exitGame(true),
       onError: (msg, info) => {
         const threeD = info && info.needs3d;
         if (!temp) postPlay('api/report', { game: g.id, error: (threeD ? '3D (M3G) kerak: ' : '') + msg });
-        showError(threeD ? 'Bu 3D o\'yin. Emulyator 3D o\'yinlarni (M3G) hali qo\'llamaydi.' : msg, threeD);
+        showError(threeD ? 'Bu 3D o\'yin, lekin qurilmangizda 3D grafika (WebGL) ishlamadi yoki o\'yin qo\'llab-quvvatlanmaydigan 3D dvigateldan foydalanadi.' : msg, threeD);
       },
       onVibrate: (ms) => {
         if (!settings.haptics) return;
@@ -498,6 +510,7 @@ async function launch(id, midletIndex, temp) {
       },
       onOpenUrl: (url) => { if (/^https?:/i.test(url)) { if (tg) tgCall(() => tg.openLink(url)); else window.open(url, '_blank'); } },
     });
+    judge = new InputJudge($('#lcd'), tapKey, () => emu && emu.current);
     layout();
     if (!settings.touchHint) { settings.touchHint = true; saveSettings(); toast('Ekranni suring — strelka, bosing — OK, pastki burchaklar — soft tugmalar. Klaviatura: ⋮ → Klaviatura'); }
     await emu.start(info, midletIndex || 0);
@@ -537,7 +550,7 @@ function showLog() {
 
 function exitGame(fromGame) {
   stopPlay();
-  if (emu) { emu.destroy(); emu = null; }
+  stopEmu();
   closeSheet();
   showView('library');
   renderLibrary();
@@ -562,6 +575,23 @@ $('#btn-menu').addEventListener('click', () => {
   });
 });
 
+// Every key goes to the game through here: the judge may turn arrows into numbers (touch.js).
+const downKeys = new Map(); // pressed key -> { real: key the game got, before: picture at that moment }
+function keyDown(code) {
+  if (!emu) return;
+  const real = judge ? judge.map(code) : code;
+  downKeys.set(code, { real, before: judge && !downKeys.size && emu.isCanvas(emu.current) ? judge.begin() : null });
+  emu.keyDown(real);
+}
+function keyUp(code) {
+  const k = downKeys.get(code);
+  if (!k) return;
+  downKeys.delete(code);
+  if (!emu) return;
+  emu.keyUp(k.real);
+  if (k.before && judge) judge.keyDone(k.before, code);
+}
+
 // keypad (multi-touch)
 for (const k of document.querySelectorAll('.key[data-key]')) {
   const code = +k.dataset.key;
@@ -570,13 +600,13 @@ for (const k of document.querySelectorAll('.key[data-key]')) {
     if (k.setPointerCapture && e.pointerId !== undefined) { try { k.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ } }
     k.classList.add('pressed');
     haptic('light');
-    if (emu) emu.keyDown(code);
+    keyDown(code);
   };
   const up = (e) => {
     if (!k.classList.contains('pressed')) return;
     e.preventDefault();
     k.classList.remove('pressed');
-    if (emu) emu.keyUp(code);
+    keyUp(code);
   };
   k.addEventListener('pointerdown', down);
   k.addEventListener('pointerup', up);
@@ -598,9 +628,9 @@ const toGame = (e) => {
 //      tap = OK (FIRE), hold still = OK held,
 //      tap in a bottom corner = left / right soft key,
 //      second finger while sliding = OK (e.g. jump while running).
-// 'auto' uses pointer only when the game itself handles pointer events.
+// 'auto' uses pointer only when the game itself handles pointer events, and checks that it really reacts (touch.js).
 const touchActive = (e) => emu && $('#sheet').hidden;
-const useGestures = () => settings.touch === 'gestures' || (settings.touch !== 'pointer' && !emu.wantsPointer());
+const useGestures = () => settings.touch === 'gestures' || (settings.touch !== 'pointer' && ((judge && judge.keysOnly) || !emu.wantsPointer()));
 const G = { dead: 14, max: 48, holdMs: 220, tapKeyMs: 90 }; // CSS px / ms
 const touches = new Map(); // pointerId -> state
 const ring = document.createElement('div');
@@ -610,8 +640,8 @@ ring.innerHTML = '<i></i>';
 $('#lcd-frame').appendChild(ring);
 
 function tapKey(code) {
-  emu.keyDown(code);
-  setTimeout(() => { if (emu) emu.keyUp(code); }, G.tapKeyMs);
+  keyDown(code);
+  setTimeout(() => keyUp(code), G.tapKeyMs);
 }
 function showRing(t) {
   const fr = $('#lcd-frame').getBoundingClientRect();
@@ -625,9 +655,9 @@ function showRing(t) {
 }
 function setTouchKey(t, code) {
   if (t.key === code) return;
-  if (t.key) emu.keyUp(t.key);
+  if (t.key) keyUp(t.key);
   t.key = code;
-  if (code) { emu.keyDown(code); haptic('light'); }
+  if (code) { keyDown(code); haptic('light'); }
 }
 function gestureMove(t) {
   let dx = t.x - t.ax, dy = t.y - t.ay;
@@ -652,14 +682,15 @@ lcd.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   try { lcd.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
   if (!useGestures()) {
-    touches.set(e.pointerId, { raw: true });
+    const probe = settings.touch === 'auto' && judge && !touches.size;
+    touches.set(e.pointerId, { raw: true, ax: e.clientX, ay: e.clientY, before: probe ? judge.begin() : null });
     emu.pointer('down', ...toGame(e));
     return;
   }
   audio.unlock();
   // another finger is already steering: this one is the action button
   for (const o of touches.values()) {
-    if (!o.raw && o.mode === 'dir') { touches.set(e.pointerId, { second: true }); emu.keyDown(KEY.FIRE); haptic('light'); return; }
+    if (!o.raw && o.mode === 'dir') { touches.set(e.pointerId, { second: true }); keyDown(KEY.FIRE); haptic('light'); return; }
   }
   const t = { ax: e.clientX, ay: e.clientY, x: e.clientX, y: e.clientY, mode: 'pending', key: 0, t0: performance.now() };
   t.holdTimer = setTimeout(() => { if (t.mode === 'pending') { t.mode = 'hold'; setTouchKey(t, KEY.FIRE); } }, G.holdMs);
@@ -676,21 +707,33 @@ lcd.addEventListener('pointermove', (e) => {
   gestureMove(t);
   showRing(t);
 });
+function cornerKey(e) {
+  const r = lcd.getBoundingClientRect();
+  const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  return fy > 0.8 && fx < 0.3 ? KEY.SOFT1 : fy > 0.8 && fx > 0.7 ? KEY.SOFT2 : KEY.FIRE;
+}
+// the key a finished touch stands for: a slide is an arrow, a tap is OK or a soft key
+function keyForTouch(t, e) {
+  const dx = e.clientX - t.ax, dy = e.clientY - t.ay;
+  if (Math.hypot(dx, dy) < G.dead) return cornerKey(e);
+  return Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? KEY.LEFT : KEY.RIGHT) : (dy < 0 ? KEY.UP : KEY.DOWN);
+}
 const lcdUp = (e) => {
   const t = touches.get(e.pointerId);
   if (!t) return;
   touches.delete(e.pointerId);
   if (!emu) return;
-  if (t.raw) { emu.pointer('up', ...toGame(e)); return; }
-  if (t.second) { emu.keyUp(KEY.FIRE); return; }
+  if (t.raw) {
+    emu.pointer('up', ...toGame(e));
+    if (t.before && judge) judge.end(t.before, e.type === 'pointerup' ? keyForTouch(t, e) : 0);
+    return;
+  }
+  if (t.second) { keyUp(KEY.FIRE); return; }
   clearTimeout(t.holdTimer);
   if (t.mode === 'pending' && e.type === 'pointerup') {
     // a quick tap: soft keys in the bottom corners, OK anywhere else
-    const r = lcd.getBoundingClientRect();
-    const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
-    const code = fy > 0.8 && fx < 0.3 ? KEY.SOFT1 : fy > 0.8 && fx > 0.7 ? KEY.SOFT2 : KEY.FIRE;
     haptic('light');
-    tapKey(code);
+    tapKey(cornerKey(e));
   } else setTouchKey(t, 0);
   if (![...touches.values()].some(o => !o.raw && !o.second)) ring.hidden = true;
 };
@@ -719,19 +762,19 @@ window.addEventListener('keydown', (e) => {
   const k = keyFor(e);
   if (k === undefined) return;
   e.preventDefault();
-  if (!e.repeat) emu.keyDown(k);
+  if (!e.repeat) keyDown(k);
 });
 window.addEventListener('keyup', (e) => {
   if (!emu) return;
   const k = keyFor(e);
-  if (k !== undefined) emu.keyUp(k);
+  if (k !== undefined) keyUp(k);
 });
 
 document.addEventListener('visibilitychange', () => {
   if (!emu) return;
   if (document.hidden) { reportPlayTime(); emu.pause(); if (emu.opts.rms) emu.opts.rms.flush(); } else emu.resume();
 });
-window.addEventListener('pagehide', () => { stopPlay(); if (emu) emu.destroy(); });
+window.addEventListener('pagehide', () => { stopPlay(); stopEmu(); });
 
 // -------------------------------------------------------- mandatory channels
 // Asks the server who the user is and which channels they still have to join.
@@ -755,7 +798,7 @@ function showGate(missing) {
     a.addEventListener('click', (e) => { if (tg && /^https:\/\/t\.me\//.test(c.url)) { e.preventDefault(); tgCall(() => tg.openTelegramLink(c.url)); } });
     box.appendChild(a);
   }
-  if (emu) { emu.destroy(); emu = null; }
+  stopEmu();
   closeSheet();
   showView('gate');
 }
@@ -786,4 +829,4 @@ async function launchBytes(jar, jad = null, midletIndex) {
   const size = info.size || [240, 320];
   return launch('test', midletIndex, { id: 'test-' + info.name, name: info.name, width: size[0], height: size[1], files: { jar, jad } });
 }
-window.__j2me = { get emu() { return emu; }, launch, launchBytes, saves, get catalog() { return catalog; } };
+window.__j2me = { get emu() { return emu; }, get judge() { return judge; }, launch, launchBytes, saves, get catalog() { return catalog; } };

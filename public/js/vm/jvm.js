@@ -170,6 +170,7 @@ export class JVM {
     this.classes = new Map();
     this.missing = new Set(); // classes the game asked for that do not exist here
     this.natives = new Map();
+    this.jsClasses = new Map(); // see defineClasses()
     this.findClassBytes = opts.findClassBytes; // name -> Uint8Array|null
     this.log = opts.log || ((s, err) => (err ? console.error : console.log)(s));
     this.onThreadDeath = opts.onThreadDeath || (() => {});
@@ -209,6 +210,8 @@ export class JVM {
     let c = this.classes.get(name);
     if (c) return c;
     if (name[0] === '[') return this.arrayClass(name);
+    const def = this.jsClasses.get(name);
+    if (def) return this.createClass(name, def);
     const bytes = this.findClassBytes(name);
     if (!bytes) { this.missing.add(name); throw this.throwNew('java/lang/NoClassDefFoundError', name.replace(/\//g, '.')); }
     const cf = parseClass(bytes);
@@ -254,6 +257,32 @@ export class JVM {
     if (name === 'java/lang/String') for (const m of c.methods.values()) if (m.name === '<init>') m.isStringInit = true;
     return c;
   }
+
+  // Java classes written in JS, without a .class file. defs: class name -> { super, interface, abstract,
+  // interfaces, methods: { '[static ]name(desc)ret': fn(thread, self, ...args) } }. Created when first used.
+  defineClasses(defs) { for (const k of Object.keys(defs)) this.jsClasses.set(k, defs[k]); }
+
+  createClass(name, def) {
+    const c = new JClass(this, name);
+    c.isInterface = !!def.interface;
+    c.access = ACC.PUBLIC | (def.interface ? ACC.INTERFACE | ACC.ABSTRACT : def.abstract ? ACC.ABSTRACT : 0);
+    c.super = this.loadClass(def.super || 'java/lang/Object');
+    c.interfaces = (def.interfaces || []).map(n => this.loadInterface(n));
+    c.cp = []; c.rcp = [];
+    c.template = c.super.template.slice();
+    for (const k of Object.keys(def.methods || {})) {
+      const isStatic = k.startsWith('static '), sig = isStatic ? k.slice(7) : k, p = sig.indexOf('(');
+      const m = new Method(c, { name: sig.slice(0, p), desc: sig.slice(p), access: ACC.PUBLIC | (isStatic ? ACC.STATIC : 0) });
+      m.fn = def.methods[k];
+      c.methods.set(m.key, m);
+    }
+    c.state = c.super.state === 2 ? 2 : 0;
+    this.classes.set(name, c);
+    return c;
+  }
+
+  // Result of a native method that hands over to a Java method.
+  callLater(method, args, initClass) { return new CallJava(method, args, null, initClass); }
 
   // An optional phone API (SMS listener, vendor add-ons...) may be missing: the game's class still loads
   // with an empty interface in its place, since nothing in the emulator ever calls it.
@@ -369,6 +398,35 @@ export class JVM {
       for (const i of c.interfaces) { const g = this.findField(i, key); if (g) return g; }
     }
     return null;
+  }
+
+  // false when a method can have no effect at all: it stores nothing and calls only methods like itself.
+  // (Publishers often disabled a feature by leaving such a method behind instead of deleting it.)
+  hasEffect(m, depth = 0) {
+    if (m.fn || !m.code) return true;
+    if (m.effect !== undefined) return m.effect;
+    if (depth > 4) return true;
+    const c = m.code;
+    const s4 = p => (c[p] << 24) | (c[p + 1] << 16) | (c[p + 2] << 8) | c[p + 3];
+    let r = false;
+    for (let pc = 0; pc < c.length && !r;) {
+      const op = c[pc];
+      if (op === 179 || op === 181 || (op >= 79 && op <= 86) || op === 191 || op === 186) r = true; // putstatic, putfield, array stores, athrow
+      else if (op >= 182 && op <= 185) {
+        const ref = this.cpMember(m.cls, (c[pc + 1] << 8) | c[pc + 2]);
+        let t = null;
+        try { if (ref.className[0] !== '[') t = this.findVirtual(this.loadClass(ref.className), ref.name + ref.desc); } catch (e) { /* missing class */ }
+        r = !t || t.isAbstract || (t !== m && this.hasEffect(t, depth + 1));
+      }
+      if (op === 170) { const p = (pc + 4) & ~3; pc = p + 12 + (s4(p + 8) - s4(p + 4) + 1) * 4; }
+      else if (op === 171) { const p = (pc + 4) & ~3; pc = p + 8 + s4(p + 4) * 8; }
+      else if (op === 196) pc += c[pc + 1] === 132 ? 6 : 4;
+      else pc += op === 185 || op === 186 || op === 200 || op === 201 ? 5 : op === 197 ? 4
+        : op === 17 || op === 19 || op === 20 || op === 132 || (op >= 153 && op <= 168) || (op >= 178 && op <= 184) || op === 187 || op === 189 || op === 192 || op === 193 || op === 198 || op === 199 ? 3
+          : op === 16 || op === 18 || (op >= 21 && op <= 25) || (op >= 54 && op <= 58) || op === 169 || op === 188 ? 2 : 1;
+    }
+    if (depth === 0 || r) m.effect = r;
+    return r;
   }
 
   // Slot of an instance field by name (for natives)

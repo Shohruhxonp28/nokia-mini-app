@@ -60,3 +60,35 @@ export function parseManifest(text) {
   }
   return attrs;
 }
+
+// Reads the "MIDlet-<n>: name, icon, class" entries. Many repacked games have a broken entry
+// (a missing comma, a class that is not there), so the class is checked against the files of the JAR.
+export function parseMidlets(attrs, files) {
+  const has = (c) => !!c && files.has(c.replace(/\./g, '/') + '.class');
+  const midlets = [];
+  for (let i = 1; i < 50; i++) {
+    const v = attrs.get('MIDlet-' + i);
+    if (!v) break;
+    const parts = v.split(',').map(s => s.trim());
+    let at = parts.length - 1;
+    while (at > 0 && !has(parts[at])) at--;
+    const cls = at > 0 ? parts[at] : has(parts[0]) ? parts[0] : '';
+    const rest = cls ? parts.slice(0, at) : parts.length > 2 ? parts.slice(0, -1) : parts;
+    let icon = rest.length > 1 ? rest.pop() : '', name = rest.join(', ');
+    const m = !icon && name.match(/^(.*?)\s*(\/?[^\s\/]\S*\.png)$/i);
+    if (m) { name = m[1]; icon = m[2]; }
+    midlets.push({ name: name || attrs.get('MIDlet-Name') || 'MIDlet', icon, cls });
+  }
+  if (!midlets.some(m => m.cls)) {
+    // no usable entry: guess a class that extends MIDlet (look for the string in class files)
+    for (const [file, data] of files) {
+      if (!file.endsWith('.class')) continue;
+      const s = new TextDecoder('latin1').decode(data);
+      if (!s.includes('javax/microedition/midlet/MIDlet') || !s.includes('startApp')) continue;
+      const cls = file.slice(0, -6).replace(/\//g, '.');
+      if (midlets.length) midlets[0].cls = cls; else midlets.push({ name: attrs.get('MIDlet-Name') || cls, icon: '', cls });
+      break;
+    }
+  }
+  return midlets;
+}

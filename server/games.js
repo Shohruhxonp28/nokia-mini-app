@@ -1,5 +1,5 @@
 // Reads a game's JAR (and optional JAD) and keeps recently used game files in memory.
-import { readZip, parseManifest } from '../public/js/vm/zip.js';
+import { readZip, parseManifest, parseMidlets } from '../public/js/vm/zip.js';
 
 const text = (b) => { try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { return new TextDecoder('latin1').decode(b); } };
 
@@ -14,14 +14,13 @@ function findFile(files, name) {
 export async function inspectJar(bytes, jadText) {
   let files;
   try { files = await readZip(bytes); } catch (e) { throw new Error('Bu .jar (ZIP) fayl emas'); }
-  const mf = files.get('META-INF/MANIFEST.MF');
+  const mf = findFile(files, 'META-INF/MANIFEST.MF');
   const attrs = mf ? parseManifest(text(mf)) : new Map();
   if (jadText) for (const [k, v] of parseManifest(jadText)) attrs.set(k, v);
-  const midlets = [];
-  for (let i = 1; attrs.get('MIDlet-' + i); i++) midlets.push(attrs.get('MIDlet-' + i).split(',')[0].trim());
+  const entries = parseMidlets(attrs, files), midlets = entries.map(m => m.name);
   const hasMidlet = midlets.length || [...files.keys()].some(n => n.endsWith('.class'));
   if (!hasMidlet) throw new Error('Bu faylda J2ME o\'yini topilmadi');
-  const iconPath = (attrs.get('MIDlet-Icon') || (attrs.get('MIDlet-1') || '').split(',')[1] || '').trim();
+  const iconPath = (attrs.get('MIDlet-Icon') || (entries[0] && entries[0].icon) || '').trim();
   let icon = iconPath ? findFile(files, iconPath) : null;
   if (icon && (icon.length > 200000 || !(icon[0] === 0x89 && icon[1] === 0x50))) icon = null; // PNG only
   let width = 240, height = 320;
