@@ -6,9 +6,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/demo"
 rm -rf "$OUT" && mkdir -p "$OUT/classes" "$OUT/tool"
 [ -d "$ROOT/build/rt" ] || bash "$ROOT/tools/build-rt.sh"
-javac -source 1.8 -target 1.8 -bootclasspath "$ROOT/build/rt" -XDstringConcat=inline -nowarn -Xlint:-options -g:none \
+javac -encoding UTF-8 -source 1.8 -target 1.8 -bootclasspath "$ROOT/build/rt" -XDstringConcat=inline -nowarn -Xlint:-options -g:none \
   -d "$OUT/classes" $(find "$ROOT/demo/src" -name '*.java')
-javac -d "$OUT/tool" "$ROOT/tools/icon/MakeIcon.java"
+javac -encoding UTF-8 -d "$OUT/tool" "$ROOT/tools/icon/MakeIcon.java"
 java -Djava.awt.headless=true -cp "$OUT/tool" MakeIcon "$OUT/classes/icon.png"
 cat > "$OUT/MANIFEST.MF" <<MF
 Manifest-Version: 1.0

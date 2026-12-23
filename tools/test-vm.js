@@ -1,11 +1,12 @@
 // Runs a compiled Java test class (static void main()) in the JS VM under Node.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readZip } from '../public/js/vm/zip.js';
 import { JVM } from '../public/js/vm/jvm.js';
 import { langNatives } from '../public/js/vm/natives-lang.js';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const rt = await readZip(readFileSync(join(root, 'public/rt.jar')));
 const dir = process.argv[2] || join(root, 'tests/java/out');
 const main = process.argv[3] || 'VMTest';
